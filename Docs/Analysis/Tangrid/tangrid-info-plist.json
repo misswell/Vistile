@@ -1,0 +1,15 @@
+{
+  "error": "Analysis failed",
+  "code": "capability_unavailable",
+  "category": "unsupported_provider",
+  "message": "The target has no readable Contents/Info.plist at /Applications/Tangrid.app/Contents/Contents/Info.plist: no file exists there. Select another plist in the target with the path input (CLI: --relative-path).",
+  "retryable": false,
+  "remediation": {
+    "action": "The target has no readable Contents/Info.plist at /Applications/Tangrid.app/Contents/Contents/Info.plist: no file exists there. Select another plist in the target with the path input (CLI: --relative-path)."
+  },
+  "details": {
+    "provider_id": "native-macos",
+    "operation": "inspect_plist",
+    "reason": "The target has no readable Contents/Info.plist at /Applications/Tangrid.app/Contents/Contents/Info.plist: no file exists there. Select another plist in the target with the path input (CLI: --relative-path)."
+  }
+}

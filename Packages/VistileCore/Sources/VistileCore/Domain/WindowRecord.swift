@@ -146,17 +146,22 @@ public enum WindowRestriction: Hashable, Sendable {
     case unsupportedAX
     /// 被本应用总览覆盖不等于离开当前 Space，因此单独区分"无法确认"。
     case spaceUnverified
+    /// 这一代目录里读不到该窗口的 AX 句柄（目标应用忙、句柄表换代）。
+    /// 记录保留、画面保留，但旧代次的索引不能继续当写入口使用。
+    case transientUnavailable
 
     public var blocksFocus: Bool {
         switch self {
-        case .otherSpace, .nativeFullscreen, .unsupportedAX, .spaceUnverified: return true
+        case .otherSpace, .nativeFullscreen, .unsupportedAX, .spaceUnverified,
+             .transientUnavailable: return true
         case .protectedContent: return false
         }
     }
 
     public var blocksGeometry: Bool {
         switch self {
-        case .otherSpace, .nativeFullscreen, .unsupportedAX, .spaceUnverified: return true
+        case .otherSpace, .nativeFullscreen, .unsupportedAX, .spaceUnverified,
+             .transientUnavailable: return true
         case .protectedContent: return true
         }
     }
@@ -164,7 +169,8 @@ public enum WindowRestriction: Hashable, Sendable {
     public var isHardLimit: Bool {
         switch self {
         case .protectedContent, .nativeFullscreen, .otherSpace: return true
-        case .unsupportedAX, .spaceUnverified: return false
+        // 读不到是暂时的：卡片按预览标注，不升级成"受限"这种长期结论。
+        case .unsupportedAX, .spaceUnverified, .transientUnavailable: return false
         }
     }
 }

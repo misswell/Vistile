@@ -93,10 +93,26 @@ struct AXExecutorMetricsSnapshot: Equatable {
     let timeoutCount: UInt64
 }
 
-/// AX 调用专用串行执行器：所有跨进程属性读写都走这里，主线程不阻塞。
-/// 单个 job 执行时不可抢占；job 结束后先取交互队列，再继续低优先级发现工作。
+/// AX 调用专用执行器：按进程分道（lane），每道内部串行，不同进程互不排队。
+///
+/// 一条全局队列的问题是队头阻塞：某个应用忙起来（AX 端口不响应）时，它那串读取
+/// 每次都要付一次消息超时，而这串读取后面排着全机其它窗口的读取与恢复写入。
+/// 分道之后一个忙应用只消耗它自己的道，别的应用照常读；写入与恢复走共享道，
+/// 不会被任何进程的发现读取挡住（发现类读取按 pid 入道，交互写入留在共享道）。
+///
+/// 道内仍按 (priority, sequence) 取活：交互先于发现，单个 job 执行期间不可抢占。
+/// 同时在跑的进程道有上限：慢应用一多，线程数跟着道数涨，必须收在有限范围内。
 final class AXExecutor: @unchecked Sendable {
     static let shared = AXExecutor()
+
+    /// 道键：进程道（按 pid 分）+ 共享道（拿不到 pid 的调用、所有写入与恢复）。
+    enum Lane: Hashable, Sendable {
+        case process(pid_t)
+        case shared
+    }
+
+    /// 同时活动的进程道上限。共享道不受此上限约束：写入与恢复永远优先拿到道。
+    static let maximumActiveProcessLanes = 4
 
     private struct PendingJob {
         let priority: AXExecutionPriority
@@ -105,12 +121,21 @@ final class AXExecutor: @unchecked Sendable {
         let work: @Sendable () -> Void
     }
 
-    private let queue = DispatchQueue(label: "com.misswell.Vistile.ax", qos: .userInitiated,
-                                      autoreleaseFrequency: .workItem)
+    private struct LaneState {
+        var pending: [PendingJob] = []
+        var isDraining = false
+    }
+
+    private let laneQueue = DispatchQueue(label: "com.misswell.Vistile.ax",
+                                          qos: .userInitiated,
+                                          attributes: .concurrent,
+                                          autoreleaseFrequency: .workItem)
     private let stateLock = NSLock()
-    private var pendingJobs: [PendingJob] = []
+    private var lanes: [Lane: LaneState] = [:]
+    /// 已在跑（或已派给并发队列）的进程道数量。
+    private var activeProcessLanes = 0
+    private var parkedProcessLanes: [Lane] = []
     private var nextSequence: UInt64 = 0
-    private var isDraining = false
 
     private var queueWaitCount: UInt64 = 0
     private var totalQueueWaitNanoseconds: UInt64 = 0
@@ -120,13 +145,23 @@ final class AXExecutor: @unchecked Sendable {
     private var maximumExecutionNanoseconds: UInt64 = 0
     private var timeoutCount: UInt64 = 0
 
-    /// 有限消息超时：目标应用无响应时快速失败，不无限等待。
-    var messagingTimeout: TimeInterval = 0.35
+    /// 发现类读取的消息超时：目录刷新时目标应用可能正在布局，读慢一点也不要紧，
+    /// 但要远小于一次目录预算，避免单个窗口把整轮刷新拖过 2s。
+    var discoveryTimeout: TimeInterval = 0.5
+    /// 交互类读取的消息超时：用户点了卡片才走到这里，宁可多等一点也不能因为一次忙就放弃。
+    var interactiveTimeout: TimeInterval = 1.0
+
+    func timeout(for priority: AXExecutionPriority) -> TimeInterval {
+        switch priority {
+        case .interactive: return interactiveTimeout
+        case .discovery: return discoveryTimeout
+        }
+    }
 
     var queuedJobCount: Int {
         stateLock.lock()
         defer { stateLock.unlock() }
-        return pendingJobs.count
+        return lanes.values.reduce(0) { $0 + $1.pending.count }
     }
 
     var metricsSnapshot: AXExecutorMetricsSnapshot {
@@ -143,17 +178,19 @@ final class AXExecutor: @unchecked Sendable {
     }
 
     func submit<T>(priority: AXExecutionPriority = .interactive,
+                   pid: pid_t? = nil,
                    _ work: @escaping @Sendable () -> T) async -> T {
         await withCheckedContinuation { continuation in
-            enqueue(priority: priority) {
+            enqueue(lane: Self.lane(for: pid), priority: priority) {
                 continuation.resume(returning: work())
             }
         }
     }
 
     func fire(priority: AXExecutionPriority = .interactive,
+              pid: pid_t? = nil,
               _ work: @escaping @Sendable () -> Void) {
-        enqueue(priority: priority, work: work)
+        enqueue(lane: Self.lane(for: pid), priority: priority, work: work)
     }
 
     func recordAXResult(_ error: AXError) {
@@ -163,44 +200,106 @@ final class AXExecutor: @unchecked Sendable {
         stateLock.unlock()
     }
 
-    private func enqueue(priority: AXExecutionPriority, work: @escaping @Sendable () -> Void) {
+    private static func lane(for pid: pid_t?) -> Lane {
+        // pid 0 是内核，负值/0 都不是真实进程：这类调用一律留在共享道。
+        guard let pid, pid > 0 else { return .shared }
+        return .process(pid)
+    }
+
+    private func enqueue(lane: Lane, priority: AXExecutionPriority,
+                         work: @escaping @Sendable () -> Void) {
         stateLock.lock()
         let job = PendingJob(priority: priority, sequence: nextSequence,
                              enqueuedAt: DispatchTime.now().uptimeNanoseconds, work: work)
         nextSequence &+= 1
-        pendingJobs.append(job)
-        let shouldStartDrain = !isDraining
-        if shouldStartDrain { isDraining = true }
+        var state = lanes[lane] ?? LaneState()
+        state.pending.append(job)
+        lanes[lane] = state
+
+        var startNow = false
+        if !state.isDraining {
+            lanes[lane]?.isDraining = true
+            if lane == .shared {
+                // 共享道（写入/恢复）不受进程道上限约束：永远立刻拿到执行位。
+                startNow = true
+            } else if activeProcessLanes < Self.maximumActiveProcessLanes {
+                activeProcessLanes += 1
+                startNow = true
+            } else {
+                parkedProcessLanes.append(lane)
+            }
+        }
         stateLock.unlock()
 
-        if shouldStartDrain {
-            queue.async { self.drain() }
+        if startNow {
+            laneQueue.async { self.drain(lane) }
         }
     }
 
-    private func drain() {
-        while let job = takeNextJob() {
+    private func drain(_ lane: Lane) {
+        while let job = takeNextJob(lane: lane) {
             let startedAt = DispatchTime.now().uptimeNanoseconds
             recordQueueWait(startedAt >= job.enqueuedAt ? startedAt - job.enqueuedAt : 0)
             job.work()
             let finishedAt = DispatchTime.now().uptimeNanoseconds
             recordExecution(finishedAt >= startedAt ? finishedAt - startedAt : 0)
         }
+        finishLane(lane)
     }
 
-    private func takeNextJob() -> PendingJob? {
+    private func takeNextJob(lane: Lane) -> PendingJob? {
         stateLock.lock()
         defer { stateLock.unlock() }
-        guard let index = pendingJobs.indices.min(by: { lhs, rhs in
-            let left = pendingJobs[lhs]
-            let right = pendingJobs[rhs]
+        guard var state = lanes[lane], !state.pending.isEmpty else { return nil }
+        let index = state.pending.indices.min { lhs, rhs in
+            let left = state.pending[lhs]
+            let right = state.pending[rhs]
             if left.priority != right.priority { return left.priority.rawValue < right.priority.rawValue }
             return left.sequence < right.sequence
-        }) else {
-            isDraining = false
-            return nil
         }
-        return pendingJobs.remove(at: index)
+        guard let index else { return nil }
+        let job = state.pending.remove(at: index)
+        lanes[lane] = state
+        return job
+    }
+
+    /// 一道排空之后：释放进程道名额，并把停在场外的进程道放进来。
+    /// 重新起跑的每一道都必须先把 `isDraining` 置真再派发，否则这期间的入队会另派一个
+    /// runner，同一道出现两个并发 drain，道内串行与优先级顺序就没了。
+    private func finishLane(_ lane: Lane) {
+        stateLock.lock()
+        var state = lanes[lane] ?? LaneState()
+        state.isDraining = false
+        lanes[lane] = state
+
+        var toStart: [Lane] = []
+        if state.pending.isEmpty {
+            lanes.removeValue(forKey: lane)
+        } else {
+            // 排空与取活之间入队的 job 还在：本道名额不变，立刻再起一轮。
+            state.isDraining = true
+            lanes[lane] = state
+            toStart.append(lane)
+        }
+        if lane != .shared {
+            activeProcessLanes = max(0, activeProcessLanes - 1)
+            while activeProcessLanes < Self.maximumActiveProcessLanes, !parkedProcessLanes.isEmpty {
+                let next = parkedProcessLanes.removeFirst()
+                guard var parked = lanes[next] else { continue }
+                if parked.pending.isEmpty { continue }
+                if !parked.isDraining {
+                    parked.isDraining = true
+                    lanes[next] = parked
+                }
+                activeProcessLanes += 1
+                toStart.append(next)
+            }
+        }
+        stateLock.unlock()
+
+        for next in toStart {
+            laneQueue.async { self.drain(next) }
+        }
     }
 
     private func recordQueueWait(_ nanoseconds: UInt64) {
@@ -297,16 +396,16 @@ final class AXWindowResolver: @unchecked Sendable {
 
     // MARK: - 只读
 
-    func applicationElement(pid: pid_t) -> AXUIElement {
+    func applicationElement(pid: pid_t, priority: AXExecutionPriority = .interactive) -> AXUIElement {
         let element = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(element, Float(executor.messagingTimeout))
+        AXUIElementSetMessagingTimeout(element, Float(executor.timeout(for: priority)))
         return element
     }
 
     /// 读取某进程的全部窗口。不支持 AX 的应用返回空数组，调用方据此降级为 previewOnly。
     func windows(pid: pid_t) async -> [AXWindowEntry] {
-        let elements: [AXUIElement] = await executor.submit(priority: .discovery) {
-            let app = self.applicationElement(pid: pid)
+        let elements: [AXUIElement] = await executor.submit(priority: .discovery, pid: pid) {
+            let app = self.applicationElement(pid: pid, priority: .discovery)
             guard let raw = self.copy(app, kAXWindowsAttribute),
                   let array = raw as? [AXUIElement] else { return [] }
             return array
@@ -315,8 +414,8 @@ final class AXWindowResolver: @unchecked Sendable {
         var entries: [AXWindowEntry] = []
         entries.reserveCapacity(elements.count)
         for (index, element) in elements.enumerated() {
-            let entry = await executor.submit(priority: .discovery) {
-                AXUIElementSetMessagingTimeout(element, Float(self.executor.messagingTimeout))
+            let entry = await executor.submit(priority: .discovery, pid: pid) {
+                AXUIElementSetMessagingTimeout(element, Float(self.executor.timeout(for: .discovery)))
                 return AXWindowEntry(snapshot: self.snapshot(of: element, index: index), element: element)
             }
             entries.append(entry)
@@ -325,21 +424,21 @@ final class AXWindowResolver: @unchecked Sendable {
     }
 
     func focusedWindow(pid: pid_t) async -> AXWindowEntry? {
-        await executor.submit {
+        await executor.submit(pid: pid) {
             let app = self.applicationElement(pid: pid)
             guard let raw = self.copy(app, kAXFocusedWindowAttribute),
                   let element = AXElementValues.windowElement(from: raw) else { return nil }
-            AXUIElementSetMessagingTimeout(element, Float(self.executor.messagingTimeout))
+            AXUIElementSetMessagingTimeout(element, Float(self.executor.timeout(for: .interactive)))
             return AXWindowEntry(snapshot: self.snapshot(of: element, index: -1), element: element)
         }
     }
 
     func focusedWindowElement(pid: pid_t) async -> AXUIElement? {
-        await executor.submit {
+        await executor.submit(pid: pid) {
             let app = self.applicationElement(pid: pid)
             guard let raw = self.copy(app, kAXFocusedWindowAttribute),
                   let element = AXElementValues.windowElement(from: raw) else { return nil }
-            AXUIElementSetMessagingTimeout(element, Float(self.executor.messagingTimeout))
+            AXUIElementSetMessagingTimeout(element, Float(self.executor.timeout(for: .interactive)))
             return element
         }
     }
@@ -350,6 +449,7 @@ final class AXWindowResolver: @unchecked Sendable {
     /// 读不到一律按"没有"回答：不能因为读不到就替产品宣称阻塞，也不能拿它当拒绝的理由。
     func hasAttachedSheet(element: AXUIElement) async -> Bool {
         await executor.submit {
+            self.bound(element)
             guard let children = self.copy(element, kAXChildrenAttribute) as? [AXUIElement] else { return false }
             for child in children where self.string(child, kAXRoleAttribute) == NSAccessibility.Role.sheet.rawValue {
                 return true
@@ -383,7 +483,7 @@ final class AXWindowResolver: @unchecked Sendable {
 
     /// 主线程安全的读取：跨进程调用放到 AX 队列，避免通知密集时卡住 UI。
     func currentFrame(of element: AXUIElement) async -> CGRect? {
-        await executor.submit { self.frame(of: element) }
+        await executor.submit { self.bound(element); return self.frame(of: element) }
     }
 
     // MARK: - 写入（每一步都读回，每一步都查许可）
@@ -394,6 +494,7 @@ final class AXWindowResolver: @unchecked Sendable {
     /// 许可检查全部发生在 AX 队列内部：入队之后被取消的操作不能再靠"入队前查过"来阻止真实写入。
     func apply(frame target: CGRect, element: AXUIElement, permit: GeometryWritePermit) async -> GeometryWriteReport {
         let clamped = target.standardized
+        bound(element)
         let first = await writeOnce(clamped, element: element, permit: permit)
         if first.isCancelled { return first }
         guard let before = first.frameBeforeWrite,
@@ -428,6 +529,7 @@ final class AXWindowResolver: @unchecked Sendable {
                                    permit: GeometryWritePermit) async -> GeometryWriteReport {
         let targetOrigin = origin
         let preparation = await executor.submit {
+            self.bound(element)
             guard permit.isGranted else {
                 return PositionWritePreparation.cancelled
             }
@@ -472,6 +574,7 @@ final class AXWindowResolver: @unchecked Sendable {
                            element: AXUIElement,
                            permit: GeometryWritePermit) async -> GeometryWriteReport {
         let preparation = await executor.submit {
+            self.bound(element)
             guard permit.isGranted else { return GeometryWritePreparation.cancelledBeforeWrite }
             guard let before = self.frame(of: element) else { return GeometryWritePreparation.unreadable }
 
@@ -537,7 +640,10 @@ final class AXWindowResolver: @unchecked Sendable {
     private func readBackFrame(_ element: AXUIElement, attempts: Int = 3,
                                gap: TimeInterval = 0.07) async -> CGRect? {
         await AXReadBackRetry.read(attempts: attempts, gap: gap) {
-            await self.executor.submit { self.frame(of: element) }
+            await self.executor.submit {
+                self.bound(element)
+                return self.frame(of: element)
+            }
         }
     }
 
@@ -545,6 +651,7 @@ final class AXWindowResolver: @unchecked Sendable {
     /// 因为把半次读取拼成结论同样是把读失败当事实（方案 §6.1）。
     func geometryWriteability(element: AXUIElement) async -> GeometryWriteability {
         await executor.submit {
+            self.bound(element)
             guard let size = self.settable(element, kAXSizeAttribute),
                   let position = self.settable(element, kAXPositionAttribute) else { return .unreadable }
             if !size { return .sizeNotSettable }
@@ -605,6 +712,7 @@ final class AXWindowResolver: @unchecked Sendable {
                       element: AXUIElement,
                       permit: GeometryWritePermit) async -> MinimizeWriteOutcome {
         await executor.submit {
+            self.bound(element)
             guard permit.isGranted else {
                 return .refused(reason: "写入许可已撤销，未改动最小化状态")
             }
@@ -643,6 +751,7 @@ final class AXWindowResolver: @unchecked Sendable {
     /// 公开 Raise action；是否足以稳定压过其他应用窗口需要 P0 实测。
     func raise(element: AXUIElement) async -> Bool {
         await executor.submit {
+            self.bound(element)
             let error = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
             self.executor.recordAXResult(error)
             return error == .success
@@ -651,6 +760,7 @@ final class AXWindowResolver: @unchecked Sendable {
 
     func focus(element: AXUIElement) async -> Bool {
         await executor.submit {
+            self.bound(element)
             let app = self.applicationElement(pid: self.pid(of: element))
             let error = AXUIElementSetAttributeValue(app, kAXFocusedWindowAttribute as CFString, element)
             self.executor.recordAXResult(error)
@@ -660,6 +770,16 @@ final class AXWindowResolver: @unchecked Sendable {
             }
             return false
         }
+    }
+
+
+    /// 给元素设本次调用档位的消息超时。元素引用是每次跨进程读写各自携带超时的，
+    /// 写路径此前只依赖调用前那次设置（目录读取会重设），这里统一在每个 job 开头再设一次，
+    /// 避免"上一次读改写过的超时"漏到写路径上。
+    @discardableResult
+    private func bound(_ element: AXUIElement, _ priority: AXExecutionPriority = .interactive) -> AXUIElement {
+        AXUIElementSetMessagingTimeout(element, Float(executor.timeout(for: priority)))
+        return element
     }
 
     // MARK: - 属性原语

@@ -37,6 +37,8 @@ final class FakeCatalogSource: CatalogContentSource, CatalogAXSource, CatalogShe
     /// 以 `load()` 为轮起点：目录一轮查询固定先读内容再读各进程 AX，整轮一起坏才贴近真实形态。
     var axUnavailableRounds = 0
     private var axBlockedThisRound = false
+    /// 目录侧把某些窗口"筛掉"，但它们仍留在捕获列表里：这正是保留分支（读不到句柄但没消失）的形态。
+    private var filteredOut: Set<WindowIdentity> = []
     /// AX 侧的最小化事实由写入器持有（应用是唯一真相），目录只是读它。
     var minimizedReader: ((WindowIdentity) -> Bool)?
     private var pendingSwap: [WindowIdentity: AXUIElement] = [:]
@@ -100,6 +102,14 @@ final class FakeCatalogSource: CatalogContentSource, CatalogAXSource, CatalogShe
         }
     }
 
+    /// 让某窗口"仍在捕获列表里但不合格"（例如被其它窗完全遮掉的近透明层），
+    /// 复现"句柄读不到、窗口也没消失"的保留分支。
+    func setFilteredOut(_ filtered: Bool, for identity: WindowIdentity) {
+        lock.lock()
+        if filtered { filteredOut.insert(identity) } else { filteredOut.remove(identity) }
+        lock.unlock()
+    }
+
     func frame(of identity: WindowIdentity) -> CGRect? {
         lock.lock(); defer { lock.unlock() }
         return windowFrames[identity]
@@ -142,14 +152,15 @@ final class FakeCatalogSource: CatalogContentSource, CatalogAXSource, CatalogShe
         if axBlockedThisRound { axUnavailableRounds -= 1 }
         let identities = Array(windowFrames.keys)
         lock.unlock()
-        let snapshots = identities.map { identity in
-            CaptureWindowSnapshot(identity: identity,
+        let snapshots = identities.map { identity -> CaptureWindowSnapshot in
+            let filtered = isFilteredOut(identity)
+            return CaptureWindowSnapshot(identity: identity,
                                   frame: frame(of: identity) ?? .zero,
                                   title: Self.title(for: identity),
                                   ownerName: Self.owner(for: identity),
                                   bundleID: "com.test.app\(identity.windowID)",
                                   layer: 0,
-                                  alpha: 1,
+                                  alpha: filtered ? 0.02 : 1,
                                   isOnScreen: true,
                                   sharingState: 1)
         }
@@ -182,6 +193,11 @@ final class FakeCatalogSource: CatalogContentSource, CatalogAXSource, CatalogShe
                                                          isMovable: true,
                                                          isResizable: resizable),
                               element: element)]
+    }
+
+    private func isFilteredOut(_ identity: WindowIdentity) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return filteredOut.contains(identity)
     }
 
     private static func title(for identity: WindowIdentity) -> String { "窗口 \(identity.windowID)" }

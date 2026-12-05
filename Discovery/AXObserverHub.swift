@@ -71,7 +71,9 @@ final class AXObserverHub {
         for name in Self.applicationNotifications {
             AXObserverAddNotification(observer, app, name as CFString, Unmanaged.passUnretained(self).toOpaque())
         }
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+        // 挂 .commonModes：菜单跟踪、滚动跟踪、模态面板期间事件同样投递。
+        // 挂 .defaultMode 时这些模式下 AX 通知一律不达，表现为"拖动窗口不刷新、菜单打开后句柄失联"。
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
         onSupportChanged?(pid, true)
     }
 
@@ -103,7 +105,9 @@ final class AXObserverHub {
 
     func stopObserving(pid: pid_t) {
         guard let observer = observers.removeValue(forKey: pid) else { return }
-        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+        // 注册与注销必须用同一个模式集合：挂 .commonModes、摘 .defaultMode 会摘不掉，
+        // source 一直留在主 run loop 上，observer 与它的回调上下文被释放后仍被引用（use-after-free）。
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
         windowElementsByPID.removeValue(forKey: pid)
     }
 

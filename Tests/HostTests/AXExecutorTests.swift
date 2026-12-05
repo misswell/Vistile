@@ -101,3 +101,103 @@ final class AXExecutorTests: XCTestCase {
         XCTFail("Expected at least \(count) queued AX jobs")
     }
 }
+
+/// 分道是为了"一个忙应用不拖住别的应用"。这三条用例锁住分道的三个不变量：
+/// 道内串行、道间并行、共享道（写入与恢复）不被进程道占满。
+@MainActor
+final class AXExecutorLaneTests: XCTestCase {
+    func testSlowProcessLaneDoesNotBlockAnotherProcessLane() async {
+        let executor = AXExecutor()
+        let slowStarted = expectation(description: "slow lane started")
+        let releaseSlow = DispatchSemaphore(value: 0)
+
+        let slow = Task {
+            await executor.submit(priority: .discovery, pid: 9001) {
+                slowStarted.fulfill()
+                releaseSlow.wait()
+            }
+        }
+        await fulfillment(of: [slowStarted], timeout: 1)
+
+        let started = CACurrentMediaTime()
+        await executor.submit(priority: .discovery, pid: 9002) { }
+        let elapsed = CACurrentMediaTime() - started
+        XCTAssertLessThan(elapsed, 0.2,
+                          "另一个进程的道必须能在慢进程的道还在跑时立刻执行")
+
+        releaseSlow.signal()
+        await slow.value
+    }
+
+    func testSharedLaneRunsWhileProcessLanesAreSaturated() async {
+        let executor = AXExecutor()
+        let gate = DispatchSemaphore(value: 0)
+        let startedCount = expectation(description: "all process lanes started")
+        startedCount.expectedFulfillmentCount = AXExecutor.maximumActiveProcessLanes
+        startedCount.assertForOverFulfill = false
+        var blockers: [Task<Void, Never>] = []
+
+        for offset in 0..<AXExecutor.maximumActiveProcessLanes {
+            let pid = pid_t(9100 + offset)
+            blockers.append(Task {
+                await executor.submit(priority: .discovery, pid: pid) {
+                    startedCount.fulfill()
+                    gate.wait()
+                }
+            })
+        }
+        await fulfillment(of: [startedCount], timeout: 2)
+
+        // 进程道全满，写入/恢复所在的共享道仍必须有执行位。
+        let sharedStarted = expectation(description: "shared lane started")
+        let shared = Task {
+            await executor.submit(priority: .interactive) { sharedStarted.fulfill() }
+        }
+        await fulfillment(of: [sharedStarted], timeout: 1)
+
+        for _ in blockers { gate.signal() }
+        for blocker in blockers { await blocker.value }
+        await shared.value
+    }
+
+    func testProcessLaneKeepsPriorityAndOrderInsideItself() async {
+        let executor = AXExecutor()
+        let recorder = AXExecutorEventRecorder()
+        let activeStarted = expectation(description: "active job started")
+        let releaseActive = DispatchSemaphore(value: 0)
+
+        let active = Task {
+            await executor.submit(priority: .discovery, pid: 9200) {
+                recorder.append("active-start")
+                activeStarted.fulfill()
+                releaseActive.wait()
+                recorder.append("active-end")
+            }
+        }
+        await fulfillment(of: [activeStarted], timeout: 1)
+
+        let discovery = Task {
+            await executor.submit(priority: .discovery, pid: 9200) { recorder.append("discovery") }
+        }
+        await waitForQueuedJobs(1, executor: executor)
+        let interactive = Task {
+            await executor.submit(priority: .interactive, pid: 9200) { recorder.append("interactive") }
+        }
+        await waitForQueuedJobs(2, executor: executor)
+        XCTAssertEqual(recorder.snapshot, ["active-start"], "同一道内一个 job 必须原子执行完")
+        releaseActive.signal()
+        await active.value
+        await interactive.value
+        await discovery.value
+        XCTAssertEqual(recorder.snapshot,
+                       ["active-start", "active-end", "interactive", "discovery"])
+    }
+
+    private func waitForQueuedJobs(_ count: Int, executor: AXExecutor) async {
+        for _ in 0..<200 {
+            if executor.queuedJobCount >= count { return }
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTFail("Expected at least \(count) queued AX jobs")
+    }
+}

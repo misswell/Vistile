@@ -1,0 +1,450 @@
+{
+  "evidence_id": "ev_7c4cb00e5988dffa7eb472a55153547995aba1720360277bb2f98fda5c7f8654",
+  "subject": {
+    "name": "Tangrid-arm64",
+    "digest": {
+      "sha256": "aa0298ecb30ff8841a6898eff459dff55e3840029f3ef3aba61b03517ecf1b44"
+    },
+    "format": "mach-o",
+    "architecture": "arm64",
+    "local_path": "/private/tmp/tangrid-re/Tangrid-arm64"
+  },
+  "provider": {
+    "id": "rea-workflow",
+    "name": "REA composed investigation workflow",
+    "version": "1"
+  },
+  "analysis_profile": {
+    "provider": {
+      "id": "rea-workflow",
+      "name": "REA composed investigation workflow",
+      "version": "1"
+    },
+    "parameters": {
+      "upstream_analysis_profile": {
+        "provider": {
+          "id": "ghidra",
+          "name": "Ghidra",
+          "version": "12.1.4"
+        },
+        "parameters": {
+          "target_kind": "executable",
+          "target_format": "mach-o",
+          "architecture": "arm64",
+          "available_architectures": [
+            "arm64"
+          ],
+          "import_mode": "ephemeral-source-immutable",
+          "annotation_policy": "atomic-function-entry-metadata-v1",
+          "load_image_observations": "source-mappings-entry-context-v2",
+          "function_body_evidence": "complete-inclusive-ranges-v1",
+          "function_references": "complete-body-and-entry-reference-manager-v2",
+          "location_resolution": "explicit-address-exact-entry-symbol-first-v3",
+          "instruction_flow_evidence": "decoded-return-pcode-v1",
+          "process_launch": "inspected-jvm-launch-support-v1",
+          "jump_table_evidence": "typed-case-default-blocks-v1",
+          "decompiler_jump_loads": true,
+          "loader": "auto-from-header",
+          "language_id": "auto-from-header",
+          "compiler_spec_id": "auto-default",
+          "analyzer_preset": "ghidra-default"
+        },
+        "digest": "5b7927397d54a65b8e4ae3db210b45b6c649ea2022e950843c5906a01c2a487b"
+      },
+      "workflow_revision": 2
+    },
+    "digest": "6ff7c9eccddb78c070c1a9f7c99cf5a0d33ff6a452f91e30f12366b195be2e70"
+  },
+  "predicate_type": "rea.analysis",
+  "operation": "binary_overview",
+  "parameters": {},
+  "raw_result": null,
+  "normalized_result": {
+    "document": "target-aa0298ecb30f.bin",
+    "segments": [
+      {
+        "name": "__TEXT",
+        "start": "0x100000000",
+        "end": "0x100002790",
+        "length": 10128
+      },
+      {
+        "name": "__text",
+        "start": "0x100002790",
+        "end": "0x100923954",
+        "length": 9572804
+      },
+      {
+        "name": "__stubs",
+        "start": "0x100923954",
+        "end": "0x10092b040",
+        "length": 30444
+      },
+      {
+        "name": "__objc_stubs",
+        "start": "0x10092b040",
+        "end": "0x10093d840",
+        "length": 75776
+      },
+      {
+        "name": "__init_offsets",
+        "start": "0x10093d840",
+        "end": "0x10093d850",
+        "length": 16
+      },
+      {
+        "name": "__objc_methlist",
+        "start": "0x10093d850",
+        "end": "0x10094d6f0",
+        "length": 65184
+      },
+      {
+        "name": "__const",
+        "start": "0x10094d6f0",
+        "end": "0x10099b500",
+        "length": 318992
+      },
+      {
+        "name": "__swift5_typeref",
+        "start": "0x10099b500",
+        "end": "0x100a0afc0",
+        "length": 457408
+      },
+      {
+        "name": "__swift5_capture",
+        "start": "0x100a0afc0",
+        "end": "0x100a17e44",
+        "length": 52868
+      },
+      {
+        "name": "__constg_swiftt",
+        "start": "0x100a17e44",
+        "end": "0x100a353ac",
+        "length": 120168
+      },
+      {
+        "name": "__swift5_entry",
+        "start": "0x100a353ac",
+        "end": "0x100a353b4",
+        "length": 8
+      },
+      {
+        "name": "__swift5_builtin",
+        "start": "0x100a353b4",
+        "end": "0x100a362a0",
+        "length": 3820
+      },
+      {
+        "name": "__swift5_reflstr",
+        "start": "0x100a362a0",
+        "end": "0x100a4e288",
+        "length": 98280
+      },
+      {
+        "name": "__swift5_fieldmd",
+        "start": "0x100a4e288",
+        "end": "0x100a68300",
+        "length": 106616
+      },
+      {
+        "name": "__swift5_assocty",
+        "start": "0x100a68300",
+        "end": "0x100a6ba90",
+        "length": 14224
+      },
+      {
+        "name": "__objc_methtype",
+        "start": "0x100a6ba90",
+        "end": "0x100a70c60",
+        "length": 20944
+      },
+      {
+        "name": "__cstring",
+        "start": "0x100a70c60",
+        "end": "0x100aab070",
+        "length": 238608
+      },
+      {
+        "name": "__swift5_proto",
+        "start": "0x100aab070",
+        "end": "0x100aad114",
+        "length": 8356
+      },
+      {
+        "name": "__swift5_types",
+        "start": "0x100aad114",
+        "end": "0x100aaecd0",
+        "length": 7100
+      },
+      {
+        "name": "__objc_classname",
+        "start": "0x100aaecd0",
+        "end": "0x100ab4650",
+        "length": 22912
+      },
+      {
+        "name": "__swift_as_entry",
+        "start": "0x100ab4650",
+        "end": "0x100ab5028",
+        "length": 2520
+      },
+      {
+        "name": "__swift_as_ret",
+        "start": "0x100ab5028",
+        "end": "0x100ab5ca0",
+        "length": 3192
+      },
+      {
+        "name": "__swift_as_cont",
+        "start": "0x100ab5ca0",
+        "end": "0x100ab7590",
+        "length": 6384
+      },
+      {
+        "name": "__objc_methname",
+        "start": "0x100ab7590",
+        "end": "0x100adaef8",
+        "length": 145768
+      },
+      {
+        "name": "__swift5_mpenum",
+        "start": "0x100adaef8",
+        "end": "0x100adb0c0",
+        "length": 456
+      },
+      {
+        "name": "__oslogstring",
+        "start": "0x100adb0c0",
+        "end": "0x100adb5f4",
+        "length": 1332
+      },
+      {
+        "name": "__swift5_protos",
+        "start": "0x100adb5f4",
+        "end": "0x100adb7ec",
+        "length": 504
+      },
+      {
+        "name": "__gcc_except_tab",
+        "start": "0x100adb7ec",
+        "end": "0x100addd80",
+        "length": 9620
+      },
+      {
+        "name": "__unwind_info",
+        "start": "0x100addd80",
+        "end": "0x100b00828",
+        "length": 141992
+      },
+      {
+        "name": "__eh_frame",
+        "start": "0x100b00828",
+        "end": "0x100b2c000",
+        "length": 178136
+      },
+      {
+        "name": "__const",
+        "start": "0x100b2c000",
+        "end": "0x100b7e1e8",
+        "length": 336360
+      },
+      {
+        "name": "__cfstring",
+        "start": "0x100b7e1e8",
+        "end": "0x100b86d08",
+        "length": 35616
+      },
+      {
+        "name": "__objc_classlist",
+        "start": "0x100b86d08",
+        "end": "0x100b88148",
+        "length": 5184
+      },
+      {
+        "name": "__objc_nlclslist",
+        "start": "0x100b88148",
+        "end": "0x100b88160",
+        "length": 24
+      },
+      {
+        "name": "__objc_catlist",
+        "start": "0x100b88160",
+        "end": "0x100b881a0",
+        "length": 64
+      },
+      {
+        "name": "__objc_protolist",
+        "start": "0x100b881a0",
+        "end": "0x100b88630",
+        "length": 1168
+      },
+      {
+        "name": "__objc_imageinfo",
+        "start": "0x100b88630",
+        "end": "0x100b88638",
+        "length": 8
+      },
+      {
+        "name": "__objc_arraydata",
+        "start": "0x100b88638",
+        "end": "0x100b88780",
+        "length": 328
+      },
+      {
+        "name": "__objc_arrayobj",
+        "start": "0x100b88780",
+        "end": "0x100b887c8",
+        "length": 72
+      },
+      {
+        "name": "__objc_dictobj",
+        "start": "0x100b887c8",
+        "end": "0x100b887f0",
+        "length": 40
+      },
+      {
+        "name": "__objc_intobj",
+        "start": "0x100b887f0",
+        "end": "0x100b88820",
+        "length": 48
+      },
+      {
+        "name": "__got",
+        "start": "0x100b88820",
+        "end": "0x100b91ac0",
+        "length": 37536
+      },
+      {
+        "name": "__DATA_CONST",
+        "start": "0x100b91ac0",
+        "end": "0x100b94000",
+        "length": 9536
+      },
+      {
+        "name": "__objc_const",
+        "start": "0x100b94000",
+        "end": "0x100bc7b38",
+        "length": 211768
+      },
+      {
+        "name": "__objc_selrefs",
+        "start": "0x100bc7b38",
+        "end": "0x100bcef10",
+        "length": 29656
+      },
+      {
+        "name": "__objc_protorefs",
+        "start": "0x100bcef10",
+        "end": "0x100bcf1d0",
+        "length": 704
+      },
+      {
+        "name": "__objc_classrefs",
+        "start": "0x100bcf1d0",
+        "end": "0x100bcfc38",
+        "length": 2664
+      },
+      {
+        "name": "__objc_superrefs",
+        "start": "0x100bcfc38",
+        "end": "0x100bcffa0",
+        "length": 872
+      },
+      {
+        "name": "__objc_ivar",
+        "start": "0x100bcffa0",
+        "end": "0x100bd0948",
+        "length": 2472
+      },
+      {
+        "name": "__objc_data",
+        "start": "0x100bd0948",
+        "end": "0x100be2f60",
+        "length": 75288
+      },
+      {
+        "name": "__data",
+        "start": "0x100be2f60",
+        "end": "0x100c2f281",
+        "length": 312097
+      },
+      {
+        "name": "__DATA",
+        "start": "0x100c2f281",
+        "end": "0x100c2f288",
+        "length": 7
+      },
+      {
+        "name": "__objc_stublist",
+        "start": "0x100c2f288",
+        "end": "0x100c2f2a0",
+        "length": 24
+      },
+      {
+        "name": "__s_async_hook",
+        "start": "0x100c2f2a0",
+        "end": "0x100c2f440",
+        "length": 416
+      },
+      {
+        "name": "__swift56_hooks",
+        "start": "0x100c2f440",
+        "end": "0x100c2f4f0",
+        "length": 176
+      },
+      {
+        "name": "__bss",
+        "start": "0x100c2f4f0",
+        "end": "0x100c30000",
+        "length": 2832
+      },
+      {
+        "name": "__bss",
+        "start": "0x100c30000",
+        "end": "0x100cb9a40",
+        "length": 563776
+      },
+      {
+        "name": "__common",
+        "start": "0x100cb9a40",
+        "end": "0x100cbc9fc",
+        "length": 12220
+      },
+      {
+        "name": "__DATA",
+        "start": "0x100cbc9fc",
+        "end": "0x100cc0000",
+        "length": 13828
+      },
+      {
+        "name": "__LINKEDIT",
+        "start": "0x100cc0000",
+        "end": "0x100dc3830",
+        "length": 1062960
+      },
+      {
+        "name": "__LINKEDIT",
+        "start": "0x100dc3830",
+        "end": "0x100dc4000",
+        "length": 2000
+      },
+      {
+        "name": "EXTERNAL",
+        "start": "0x100dc4000",
+        "end": "0x100e31f00",
+        "length": 450304
+      }
+    ],
+    "segment_count": 62,
+    "procedure_count": 55067,
+    "string_count": 92710
+  },
+  "confidence": "derived",
+  "authority": "shipped-artifact",
+  "environment": null,
+  "limitations": [
+    "Derived by an REA composed workflow."
+  ],
+  "locations": [],
+  "evidence_links": []
+}

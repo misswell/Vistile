@@ -1,0 +1,178 @@
+{
+  "evidence_id": "ev_b0113a76729f6d2bea58e80020252c6c47179d17f6faff3a440ce6de225fdcee",
+  "subject": {
+    "name": "Tangrid",
+    "digest": {
+      "sha256": "d08c70b7d2f1c96eabe5708c1b3973dc7d361b65a21a04849f443ea44a2b961e"
+    },
+    "format": "mach-o",
+    "architecture": "arm64",
+    "local_path": "/Applications/Tangrid.app/Contents/MacOS/Tangrid"
+  },
+  "provider": {
+    "id": "native-macos",
+    "name": "macOS native inspection utilities",
+    "version": null
+  },
+  "analysis_profile": null,
+  "predicate_type": "rea.analysis",
+  "operation": "inspect_signature",
+  "parameters": {},
+  "raw_result": {
+    "provenance": [
+      {
+        "tool": "codesign",
+        "command": [
+          "/usr/bin/codesign",
+          "-d",
+          "--verbose=4",
+          "$ARTIFACT"
+        ],
+        "tool_version": null,
+        "version_reason": "Tool exposes no uniform stable version flag; executable SHA-256 is a prelaunch file sample and does not prove atomic OS image binding.",
+        "executable_sha256": "f9e0b219e5f934869f9647a2203bfd6bd00a819ad1bf9e617e9e6c14a4bef983",
+        "exit": {
+          "code": 0,
+          "signal": null
+        },
+        "stdout_bytes": 0,
+        "stderr_bytes": 1112
+      },
+      {
+        "tool": "codesign",
+        "command": [
+          "/usr/bin/codesign",
+          "-d",
+          "-r-",
+          "$ARTIFACT"
+        ],
+        "tool_version": null,
+        "version_reason": "Tool exposes no uniform stable version flag; executable SHA-256 is a prelaunch file sample and does not prove atomic OS image binding.",
+        "executable_sha256": "f9e0b219e5f934869f9647a2203bfd6bd00a819ad1bf9e617e9e6c14a4bef983",
+        "exit": {
+          "code": 0,
+          "signal": null
+        },
+        "stdout_bytes": 315,
+        "stderr_bytes": 97
+      },
+      {
+        "tool": "codesign",
+        "command": [
+          "/usr/bin/codesign",
+          "-d",
+          "--entitlements",
+          ":-",
+          "$ARTIFACT"
+        ],
+        "tool_version": null,
+        "version_reason": "Tool exposes no uniform stable version flag; executable SHA-256 is a prelaunch file sample and does not prove atomic OS image binding.",
+        "executable_sha256": "f9e0b219e5f934869f9647a2203bfd6bd00a819ad1bf9e617e9e6c14a4bef983",
+        "exit": {
+          "code": 0,
+          "signal": null
+        },
+        "stdout_bytes": 502,
+        "stderr_bytes": 185
+      }
+    ]
+  },
+  "normalized_result": {
+    "signed": true,
+    "identifier": "com.wrapper.Tangrid",
+    "team_identifier": "Y457P5Q8XM",
+    "format": "Mach-O universal (x86_64 arm64)",
+    "cdhashes": [
+      "d2b9805f02051938240f26a4725c981bc1874076"
+    ],
+    "hash_algorithms": [
+      "sha256"
+    ],
+    "authorities": [
+      "Developer ID Application: XIAO PING PAN (Y457P5Q8XM)",
+      "Developer ID Certification Authority",
+      "Apple Root CA"
+    ],
+    "designated_requirement": "anchor apple generic and identifier \"com.wrapper.Tangrid\" and (certificate leaf[field.1.2.840.113635.100.6.1.9] /* exists */ or certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = Y457P5Q8XM)",
+    "entitlements": {
+      "com.apple.application-identifier": "Y457P5Q8XM.com.wrapper.Tangrid",
+      "com.apple.developer.team-identifier": "Y457P5Q8XM",
+      "com.apple.security.automation.apple-events": true,
+      "keychain-access-groups": [
+        "Y457P5Q8XM.com.wrapper.Tangrid"
+      ]
+    },
+    "timestamp": "Nov 30, 2026 at 18:08:52",
+    "hardened_runtime": true,
+    "provenance": [
+      {
+        "tool": "codesign",
+        "command": [
+          "/usr/bin/codesign",
+          "-d",
+          "--verbose=4",
+          "$ARTIFACT"
+        ],
+        "tool_version": null,
+        "version_reason": "Tool exposes no uniform stable version flag; executable SHA-256 is a prelaunch file sample and does not prove atomic OS image binding.",
+        "executable_sha256": "f9e0b219e5f934869f9647a2203bfd6bd00a819ad1bf9e617e9e6c14a4bef983",
+        "exit": {
+          "code": 0,
+          "signal": null
+        },
+        "stdout_bytes": 0,
+        "stderr_bytes": 1112
+      },
+      {
+        "tool": "codesign",
+        "command": [
+          "/usr/bin/codesign",
+          "-d",
+          "-r-",
+          "$ARTIFACT"
+        ],
+        "tool_version": null,
+        "version_reason": "Tool exposes no uniform stable version flag; executable SHA-256 is a prelaunch file sample and does not prove atomic OS image binding.",
+        "executable_sha256": "f9e0b219e5f934869f9647a2203bfd6bd00a819ad1bf9e617e9e6c14a4bef983",
+        "exit": {
+          "code": 0,
+          "signal": null
+        },
+        "stdout_bytes": 315,
+        "stderr_bytes": 97
+      },
+      {
+        "tool": "codesign",
+        "command": [
+          "/usr/bin/codesign",
+          "-d",
+          "--entitlements",
+          ":-",
+          "$ARTIFACT"
+        ],
+        "tool_version": null,
+        "version_reason": "Tool exposes no uniform stable version flag; executable SHA-256 is a prelaunch file sample and does not prove atomic OS image binding.",
+        "executable_sha256": "f9e0b219e5f934869f9647a2203bfd6bd00a819ad1bf9e617e9e6c14a4bef983",
+        "exit": {
+          "code": 0,
+          "signal": null
+        },
+        "stdout_bytes": 502,
+        "stderr_bytes": 185
+      }
+    ],
+    "limitations": [
+      "Entitlements and designated requirements require separate bounded commands.",
+      "Inspected a digest-verified Mach-O byte snapshot; filesystem-bound signing context and trust validation are not examined."
+    ]
+  },
+  "confidence": "observed",
+  "authority": "shipped-artifact",
+  "environment": null,
+  "limitations": [
+    "Entitlements and designated requirements require separate bounded commands.",
+    "Inspected a digest-verified Mach-O byte snapshot; filesystem-bound signing context and trust validation are not examined."
+  ],
+  "locations": [],
+  "evidence_links": []
+}

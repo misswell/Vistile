@@ -290,7 +290,9 @@ public enum SessionReducer {
                                                         mutation: .upsert(transaction)))]
 
         case let .captureStarted(identity, generation):
-            guard var record = state.records[identity], generation == record.sessionGeneration else { return [] }
+            // 目录只看"记录是否至少属于这一次请求的代次"：目录另有自增计数器供无请求刷新使用，
+            // 等号比较会让一次无请求刷新之后的所有 captureStarted 永远落空（卡在 .idle）。
+            guard var record = state.records[identity], generation <= record.sessionGeneration else { return [] }
             record.capture = .starting(generation: generation)
             state.records[identity] = record
             return []

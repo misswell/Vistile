@@ -27,7 +27,7 @@ protocol CatalogContentSource {
 }
 
 /// AX 句柄来源协议：生产用真实跨进程读取，测试注入固定句柄表。
-protocol CatalogAXSource {
+protocol CatalogAXSource: Sendable {
     func windows(pid: pid_t) async -> [AXWindowEntry]
 }
 
@@ -203,7 +203,10 @@ final class WindowCatalog {
     private func run(reason: DiscoveryReason) async {
         let requests = outstanding
         outstanding.removeAll()
-        let result = await build(reason: reason)
+        // 请求自带的代次就是这一轮发布该用的代次：目录另有自增计数器（供无请求刷新使用），
+        // 两套号一旦分叉，状态机侧 `captureStarted(generation:)` 的等号比较就永远不成立。
+        let generationHint = requests.map(\.generation).max()
+        let result = await build(reason: reason, generationHint: generationHint)
         switch result {
         case .published(let output):
             publish(output)
@@ -274,8 +277,23 @@ final class WindowCatalog {
         let axEntries: [pid_t: [AXWindowEntry]]
     }
 
-    private func build(reason: DiscoveryReason) async -> CatalogResult {
-        let nextGeneration = generation &+ 1
+    /// 并行读取各进程的 AX 窗口表。每个进程是独立的一道，执行器内部按 pid 串行、
+    /// 道间并发且有上限；这里只负责把道喂满并按 pid 收齐。
+    private func readAX(processes pids: [pid_t]) async -> [pid_t: [AXWindowEntry]] {
+        guard !pids.isEmpty else { return [:] }
+        let source = axSource
+        return await withTaskGroup(of: (pid_t, [AXWindowEntry]).self) { group in
+            for pid in pids {
+                group.addTask { (pid, await source.windows(pid: pid)) }
+            }
+            var gathered: [pid_t: [AXWindowEntry]] = [:]
+            for await (pid, entries) in group { gathered[pid] = entries }
+            return gathered
+        }
+    }
+
+    private func build(reason: DiscoveryReason, generationHint: UInt64? = nil) async -> CatalogResult {
+        let nextGeneration = generationHint ?? (generation &+ 1)
         guard permissions.status.screenRecording else {
             onStatus?("screen recording permission missing")
             let degraded = permissionMissingOutput(generation: nextGeneration, reason: reason)
@@ -290,17 +308,19 @@ final class WindowCatalog {
         }
         let mapper = CoordinateMapper(displays: displaySource.displayInfos())
         self.mapper = mapper
-        var freshAX: [pid_t: [AXWindowEntry]] = [:]
-
         var output: [WindowRecord] = []
         var seen: Set<WindowIdentity> = []
         let byProcess = Dictionary(grouping: inputs.snapshots, by: { $0.identity.processID })
 
-        // 只对确实有候选窗口的进程读 AX，跨进程调用有超时上限。
-        for (pid, snapshots) in byProcess.sorted(by: { $0.key < $1.key }) {
-            let eligible = snapshots.filter { isIncluded($0) }
-            guard !eligible.isEmpty else { continue }
-            let entries = await axSource.windows(pid: pid)
+        // 只对确实有候选窗口的进程读 AX。各进程并行取号：执行器按 pid 分道，
+        // 这里同时把多道喂满，慢应用只占自己那一道，不再把它后面的进程串成一列。
+        let eligibleByProcess: [(pid_t, [CaptureWindowSnapshot])] = byProcess
+            .sorted(by: { $0.key < $1.key })
+            .map { ($0.key, $0.value.filter { isIncluded($0) }) }
+            .filter { !$0.1.isEmpty }
+        var freshAX = await readAX(processes: eligibleByProcess.map(\.0))
+        for (pid, eligible) in eligibleByProcess {
+            let entries = freshAX[pid] ?? []
             freshAX[pid] = entries
             let axSnapshots = entries.map(\.snapshot).filter { !$0.isSheetLike }
             let confidence = WindowMatcher.match(capture: eligible, ax: axSnapshots)
@@ -326,9 +346,18 @@ final class WindowCatalog {
             if !stillTracked, stale.capture != .permissionMissing {
                 removals.append(identity)
             } else {
-                // 读不到不等于消失：保留原记录，只更新代次，卡片继续显示最后一帧。
+                // 读不到不等于消失：保留原记录，卡片继续显示最后一帧。
+                // 但旧代次的 AX 索引在新句柄表里可能指向同进程的另一个窗口：
+                // 保留记录的同时必须撤销"唯一映射"，否则点击会把几何写到别的窗口上。
                 var kept = stale
                 kept.sessionGeneration = nextGeneration
+                kept.axSnapshot = nil
+                if kept.confidence.allowsAXWrite || kept.confidence.isAmbiguous {
+                    kept.confidence = .unmatched
+                }
+                if kept.restriction == nil {
+                    kept.restriction = .transientUnavailable
+                }
                 output.append(kept)
                 transientUnavailable.append(identity)
             }

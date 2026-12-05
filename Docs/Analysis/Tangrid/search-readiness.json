@@ -1,0 +1,391 @@
+{
+  "evidence_id": "ev_dd0cf7debefb846656e0bb932abc98bd9599d9fac1b9bfa5cec19732f7edf247",
+  "subject": {
+    "name": "Tangrid-arm64",
+    "digest": {
+      "sha256": "aa0298ecb30ff8841a6898eff459dff55e3840029f3ef3aba61b03517ecf1b44"
+    },
+    "format": "mach-o",
+    "architecture": "arm64",
+    "local_path": "/private/tmp/tangrid-re/Tangrid-arm64"
+  },
+  "provider": {
+    "id": "ghidra",
+    "name": "Ghidra",
+    "version": "12.1.4"
+  },
+  "analysis_profile": {
+    "provider": {
+      "id": "ghidra",
+      "name": "Ghidra",
+      "version": "12.1.4"
+    },
+    "parameters": {
+      "target_kind": "executable",
+      "target_format": "mach-o",
+      "architecture": "arm64",
+      "available_architectures": [
+        "arm64"
+      ],
+      "import_mode": "ephemeral-source-immutable",
+      "annotation_policy": "atomic-function-entry-metadata-v1",
+      "load_image_observations": "source-mappings-entry-context-v2",
+      "function_body_evidence": "complete-inclusive-ranges-v1",
+      "function_references": "complete-body-and-entry-reference-manager-v2",
+      "location_resolution": "explicit-address-exact-entry-symbol-first-v3",
+      "instruction_flow_evidence": "decoded-return-pcode-v1",
+      "process_launch": "inspected-jvm-launch-support-v1",
+      "jump_table_evidence": "typed-case-default-blocks-v1",
+      "decompiler_jump_loads": true,
+      "loader": "auto-from-header",
+      "language_id": "auto-from-header",
+      "compiler_spec_id": "auto-default",
+      "analyzer_preset": "ghidra-default"
+    },
+    "digest": "5b7927397d54a65b8e4ae3db210b45b6c649ea2022e950843c5906a01c2a487b"
+  },
+  "predicate_type": "rea.analysis",
+  "operation": "search_strings",
+  "parameters": {
+    "pattern": "Readiness",
+    "mode": "literal",
+    "case_sensitive": false
+  },
+  "raw_result": [
+    {
+      "address": "0x100968a00",
+      "value": "WakeDisplayHardwareReadinessSnapshot"
+    },
+    {
+      "address": "0x100968ac0",
+      "value": "WakeDisplaySpaceReadinessSnapshot"
+    },
+    {
+      "address": "0x100968ca0",
+      "value": "WakeDisplayReadinessSnapshot"
+    },
+    {
+      "address": "0x100968d90",
+      "value": "WMReadinessState"
+    },
+    {
+      "address": "0x100968de0",
+      "value": "WindowManagementReadiness"
+    },
+    {
+      "address": "0x100a39ab0",
+      "value": "readinessRefreshTask"
+    },
+    {
+      "address": "0x100a3d990",
+      "value": "windowManagementReadinessChanged"
+    },
+    {
+      "address": "0x100a3ded0",
+      "value": "readinessChanged"
+    },
+    {
+      "address": "0x100a3e350",
+      "value": "displayHardwareReadiness"
+    },
+    {
+      "address": "0x100a3e370",
+      "value": "displaySpaceReadiness"
+    },
+    {
+      "address": "0x100a3e500",
+      "value": "displayReadinessSubject"
+    },
+    {
+      "address": "0x100a3e520",
+      "value": "sessionReadinessSubject"
+    },
+    {
+      "address": "0x100a3e540",
+      "value": "readinessGateSubject"
+    },
+    {
+      "address": "0x100a78b90",
+      "value": "WindowManagementReadiness"
+    },
+    {
+      "address": "0x100a7ba40",
+      "value": "Wake display hardware readiness timed out"
+    },
+    {
+      "address": "0x100a7bb40",
+      "value": "Wake display space readiness timed out"
+    },
+    {
+      "address": "0x100a7bb70",
+      "value": "WindowTools/WindowManagementReadiness.swift"
+    },
+    {
+      "address": "0x100a7bbe0",
+      "value": "init(initialScreenReady:initialSessionReady:wakeEvents:sleepEvents:screenParameterEvents:sessionReadinessEvents:displayReconfigurationEvents:currentwindowManagementReadiness:evaluatesInitialwindowManagementReadiness:tickPublisher:now:maximumWindowServerWait:isWindowServerStable:)"
+    },
+    {
+      "address": "0x100a8d9f0",
+      "value": "Show app readiness and mode."
+    },
+    {
+      "address": "0x100ab0930",
+      "value": "_TtC11WindowTools25WindowManagementReadiness"
+    },
+    {
+      "address": "0x100ac64d0",
+      "value": "displayReadinessSubject"
+    },
+    {
+      "address": "0x100ad1530",
+      "value": "readinessGateSubject"
+    },
+    {
+      "address": "0x100ad1550",
+      "value": "readinessRefreshTask"
+    },
+    {
+      "address": "0x100ad3460",
+      "value": "sessionReadinessSubject"
+    },
+    {
+      "address": "0x100d04fb7",
+      "value": "4readinessStateAA011WMReadinessF0Ov"
+    },
+    {
+      "address": "0x100d04fde",
+      "value": "5nextStableState33_49EDD389363886A31895B1480F0354B0LLAA011WMReadinessG0Ovpfi"
+    },
+    {
+      "address": "0x100d0502e",
+      "value": "6isReadyPublisher7Combine03AnyG0VyAA16WMReadinessStateOs5NeverOGv"
+    },
+    {
+      "address": "0x100d051aa",
+      "value": "9ManagementReadinessC"
+    },
+    {
+      "address": "0x100d0777b",
+      "value": "WMReadinessStateO"
+    },
+    {
+      "address": "0x100d07f35",
+      "value": "currentDisplaySpaceReadiness08requiredG11IdentifiersAA0cghI8SnapshotVShySSG_tFZ"
+    },
+    {
+      "address": "0x100d0820d",
+      "value": "31currentDisplayHardwareReadiness08requiredG11IdentifiersAA0cghI8SnapshotVShySSG_tFZ"
+    },
+    {
+      "address": "0x100d0b555",
+      "value": "12nextProgress8previous8snapshot3now13settleBeganAt19requiredStableTicks11maximumWait07minimumQ8DurationAA0cdefI0VAMSg_AA0cdE17ReadinessSnapshotV10Foundation4DateVASSiS2dtFZ"
+    },
+    {
+      "address": "0x100d0b82a",
+      "value": "snapshotAA0cdE17ReadinessSnapshotVv"
+    },
+    {
+      "address": "0x100d0b946",
+      "value": "12nextProgress8previous8snapshot3now13settleBeganAt19requiredStableTicks11maximumWait07minimumQ8DurationAA0cdefI0VAMSg_AA0cdE17ReadinessSnapshotV10Foundation4DateVASSiS2dtFZ"
+    },
+    {
+      "address": "0x100d0bc68",
+      "value": "snapshotAA0cdE17ReadinessSnapshotVv"
+    },
+    {
+      "address": "0x100d0c623",
+      "value": "SpaceReadinessSnapshotV"
+    },
+    {
+      "address": "0x100d0ced0",
+      "value": "6WakeDisplayHardwareReadinessSnapshotV"
+    },
+    {
+      "address": "0x100d0d17f",
+      "value": "07emittedG024displayHardwareReadiness0i5SpaceK033didTimeoutWaitingForDisplaySpacesAC10Foundation4DateV_AkA0cqjK8SnapshotVAA0cqlkU0VSbtcfC"
+    },
+    {
+      "address": "0x100d0d280",
+      "value": "1displaySpaceReadinessAA0c7DisplayfG8SnapshotVv"
+    },
+    {
+      "address": "0x100d0d2da",
+      "value": "4displayHardwareReadinessAA0c7DisplayfG8SnapshotVv"
+    }
+  ],
+  "normalized_result": [
+    {
+      "address": "0x100968a00",
+      "value": "WakeDisplayHardwareReadinessSnapshot"
+    },
+    {
+      "address": "0x100968ac0",
+      "value": "WakeDisplaySpaceReadinessSnapshot"
+    },
+    {
+      "address": "0x100968ca0",
+      "value": "WakeDisplayReadinessSnapshot"
+    },
+    {
+      "address": "0x100968d90",
+      "value": "WMReadinessState"
+    },
+    {
+      "address": "0x100968de0",
+      "value": "WindowManagementReadiness"
+    },
+    {
+      "address": "0x100a39ab0",
+      "value": "readinessRefreshTask"
+    },
+    {
+      "address": "0x100a3d990",
+      "value": "windowManagementReadinessChanged"
+    },
+    {
+      "address": "0x100a3ded0",
+      "value": "readinessChanged"
+    },
+    {
+      "address": "0x100a3e350",
+      "value": "displayHardwareReadiness"
+    },
+    {
+      "address": "0x100a3e370",
+      "value": "displaySpaceReadiness"
+    },
+    {
+      "address": "0x100a3e500",
+      "value": "displayReadinessSubject"
+    },
+    {
+      "address": "0x100a3e520",
+      "value": "sessionReadinessSubject"
+    },
+    {
+      "address": "0x100a3e540",
+      "value": "readinessGateSubject"
+    },
+    {
+      "address": "0x100a78b90",
+      "value": "WindowManagementReadiness"
+    },
+    {
+      "address": "0x100a7ba40",
+      "value": "Wake display hardware readiness timed out"
+    },
+    {
+      "address": "0x100a7bb40",
+      "value": "Wake display space readiness timed out"
+    },
+    {
+      "address": "0x100a7bb70",
+      "value": "WindowTools/WindowManagementReadiness.swift"
+    },
+    {
+      "address": "0x100a7bbe0",
+      "value": "init(initialScreenReady:initialSessionReady:wakeEvents:sleepEvents:screenParameterEvents:sessionReadinessEvents:displayReconfigurationEvents:currentwindowManagementReadiness:evaluatesInitialwindowManagementReadiness:tickPublisher:now:maximumWindowServerWait:isWindowServerStable:)"
+    },
+    {
+      "address": "0x100a8d9f0",
+      "value": "Show app readiness and mode."
+    },
+    {
+      "address": "0x100ab0930",
+      "value": "_TtC11WindowTools25WindowManagementReadiness"
+    },
+    {
+      "address": "0x100ac64d0",
+      "value": "displayReadinessSubject"
+    },
+    {
+      "address": "0x100ad1530",
+      "value": "readinessGateSubject"
+    },
+    {
+      "address": "0x100ad1550",
+      "value": "readinessRefreshTask"
+    },
+    {
+      "address": "0x100ad3460",
+      "value": "sessionReadinessSubject"
+    },
+    {
+      "address": "0x100d04fb7",
+      "value": "4readinessStateAA011WMReadinessF0Ov"
+    },
+    {
+      "address": "0x100d04fde",
+      "value": "5nextStableState33_49EDD389363886A31895B1480F0354B0LLAA011WMReadinessG0Ovpfi"
+    },
+    {
+      "address": "0x100d0502e",
+      "value": "6isReadyPublisher7Combine03AnyG0VyAA16WMReadinessStateOs5NeverOGv"
+    },
+    {
+      "address": "0x100d051aa",
+      "value": "9ManagementReadinessC"
+    },
+    {
+      "address": "0x100d0777b",
+      "value": "WMReadinessStateO"
+    },
+    {
+      "address": "0x100d07f35",
+      "value": "currentDisplaySpaceReadiness08requiredG11IdentifiersAA0cghI8SnapshotVShySSG_tFZ"
+    },
+    {
+      "address": "0x100d0820d",
+      "value": "31currentDisplayHardwareReadiness08requiredG11IdentifiersAA0cghI8SnapshotVShySSG_tFZ"
+    },
+    {
+      "address": "0x100d0b555",
+      "value": "12nextProgress8previous8snapshot3now13settleBeganAt19requiredStableTicks11maximumWait07minimumQ8DurationAA0cdefI0VAMSg_AA0cdE17ReadinessSnapshotV10Foundation4DateVASSiS2dtFZ"
+    },
+    {
+      "address": "0x100d0b82a",
+      "value": "snapshotAA0cdE17ReadinessSnapshotVv"
+    },
+    {
+      "address": "0x100d0b946",
+      "value": "12nextProgress8previous8snapshot3now13settleBeganAt19requiredStableTicks11maximumWait07minimumQ8DurationAA0cdefI0VAMSg_AA0cdE17ReadinessSnapshotV10Foundation4DateVASSiS2dtFZ"
+    },
+    {
+      "address": "0x100d0bc68",
+      "value": "snapshotAA0cdE17ReadinessSnapshotVv"
+    },
+    {
+      "address": "0x100d0c623",
+      "value": "SpaceReadinessSnapshotV"
+    },
+    {
+      "address": "0x100d0ced0",
+      "value": "6WakeDisplayHardwareReadinessSnapshotV"
+    },
+    {
+      "address": "0x100d0d17f",
+      "value": "07emittedG024displayHardwareReadiness0i5SpaceK033didTimeoutWaitingForDisplaySpacesAC10Foundation4DateV_AkA0cqjK8SnapshotVAA0cqlkU0VSbtcfC"
+    },
+    {
+      "address": "0x100d0d280",
+      "value": "1displaySpaceReadinessAA0c7DisplayfG8SnapshotVv"
+    },
+    {
+      "address": "0x100d0d2da",
+      "value": "4displayHardwareReadinessAA0c7DisplayfG8SnapshotVv"
+    }
+  ],
+  "confidence": "observed",
+  "authority": "shipped-artifact",
+  "environment": null,
+  "limitations": [
+    "The session serves operations only after Ghidra reports default auto-analysis complete; incomplete analysis does not expose partial results.",
+    "The imported Program and temporary project are ephemeral and deleted on close. Annotation operations edit session database metadata; original executable bytes are never written.",
+    "Cancelling an active Ghidra request terminates its ephemeral database and discards session annotations. The selected target remains open; the next provider query imports the original artifact again.",
+    "Default-space addresses use lowercase 0x-prefixed hexadecimal; other address spaces use <percent-encoded-space>:0x<hex>.",
+    "Regex mode uses Java Pattern semantics. Matcher or compiler stack exhaustion returns a resource constraint without closing the session; literal mode avoids regex recursion and returns complete matching values.",
+    "macOS sessions require a matching executable Ghidra native decompiler; REA checks for it but does not build native components or change Gatekeeper quarantine state."
+  ],
+  "locations": [],
+  "evidence_links": []
+}
