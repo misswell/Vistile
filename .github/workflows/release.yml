@@ -1,6 +1,8 @@
 name: Release
 
 # 构建 arm64 .app → Developer ID 签名 → Apple 公证 → 装订 → 出镜像 → 复核 → GitHub Release。
+# runner 镜像：`macos-14` 已于 2026-11-02 退役，钉它的任务在第一步之前就被取消
+# （"configuration 'macos-14-arm64-us-default' is not supported"），因此这里改用 `macos-15`。
 # 需要仓库 secrets（缺哪项，verify 任务就点名报哪项）：缺凭据时构建仍跑一次未签名自检，
 # 用来先证明 runner 的工具链编得过；发布任务只在凭据齐、真走过公证装订时才执行。
 #   APPLE_DEVELOPER_ID_P12_BASE64 / APPLE_DEVELOPER_ID_P12_PASSWORD   签名证书
@@ -41,7 +43,7 @@ env:
 jobs:
   verify:
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.probeCredentials) }}
-    runs-on: macos-14
+    runs-on: macos-15
     outputs:
       signing_ready: ${{ steps.credentials.outputs.ready }}
     steps:
@@ -125,7 +127,7 @@ jobs:
 
   probe-credentials:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.probeCredentials }}
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -178,7 +180,7 @@ jobs:
     needs: verify
     # 缺 secrets 也照样构建：SKIP_SIGNING 只出未签名镜像，用来暴露「干净 runner 编不过」这类
     # 本机永远撞不到的缺口（首次上云最常见的就是它）。产物没签名没票据，release 任务不会发布它。
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
         with:

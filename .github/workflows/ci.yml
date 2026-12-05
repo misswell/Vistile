@@ -19,12 +19,13 @@ concurrency:
 env:
   # 只在 arm64 跑：捕获、Metal 与 AX 的实机路径都在 Apple Silicon 上验收过，
   # 产一个没人验过的架构的结果只会把噪声带进矩阵。
+  # 镜像用 `macos-15`：`macos-14` 已于 2026-11-02 退役，钉它的任务在第一步之前就被取消。
   DESTINATION: platform=macOS,arch=arm64
 
 jobs:
   core:
     name: 核心包 swift test
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
@@ -47,7 +48,7 @@ jobs:
 
   host:
     name: 宿主构建与测试（无签名）
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
