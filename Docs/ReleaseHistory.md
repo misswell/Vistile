@@ -1,5 +1,18 @@
 # Vistile
 
+## 0.1.50 (64) — 2026-12-05
+
+- AX 执行器按进程分道（道内串行、道间并发，进程道上限 4；写入与恢复走独立共享道），目录刷新跨进程扇出读取；消息超时分级（发现 0.5s / 交互 1.0s）且写路径重绑元素超时。
+  The AX executor now lanes per process (serial inside a lane, concurrent across lanes, 4 process lanes; writes and restores use a dedicated shared lane), the catalog fans out AX reads across processes, and messaging timeouts are tiered (discovery 0.5 s / interactive 1.0 s) with element timeouts rebound on every write path.
+- 目录代次归一：带请求的发布采用请求代次，`captureStarted` 判据改为「请求代次不新于记录代次」；保留记录不再沿用旧 AX 索引，并标成「暂时读不到」。
+  Catalog generation unified: requested publishes adopt the request generation, the `captureStarted` guard is now "request generation not newer than the record's", and retained records drop their stale AX mapping and are marked transiently unavailable.
+- AX 观察者挂 `.commonModes`（注册与注销同一模式集合），菜单/滚动跟踪期间不再丢事件。
+  AX observers now sit in `.commonModes` with matching deregistration, so events no longer vanish during menu or scroll tracking.
+- CI/Release 的 runner 从已退役的 `macos-14` 换到 `macos-15`（macOS 14 镜像 2026-11-02 退役，钉它的任务在第一步前即被取消）。
+  CI/Release runners moved from the retired `macos-14` to `macos-15` (macOS 14 images retired 2026-11-02; pinned jobs were cancelled before their first step).
+
+发布字节：`Vistile_v0.1.50_macos_arm64.dmg` 2,826,733 字节，`sha256 efd2ae044a1ab7e5c95193f98f2e31838ad9acc1c9d644e00778a0c70ad4ec6e`（与 `gh release view` 的 digest 逐字节相同）；包内 `Info.plist` = `0.1.50 / 64`，二进制 `sha256 8f074b31449268e960ddd3a9fb04b91bdf6a13938f9e6f6652f289707bc4fa07`，`lipo -archs` = `arm64`，`codesign --verify --deep --strict` 通过，`Authority=Developer ID Application: Guofeng Liu` → Apple Root CA，`flags=0x10000(runtime)`，`xcrun stapler validate` = `The validate action worked!`。Release run [47503192380](https://github.com/misswell/Vistile/actions/runs/47503192380)，CI run [47503187846](https://github.com/misswell/Vistile/actions/runs/47503187846)。
+
 ## 0.1.49 (63) — 2026-10-26
 
 - 双击缩放不再被后台应用瞬时激活抢切（焦点跟随稳定窗 80→400ms）；菜单直入不再被点击瞬间的前台漂移误拒。
