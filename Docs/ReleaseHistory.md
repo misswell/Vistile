@@ -9,6 +9,8 @@
 - 进程已退出的历史事务直接结算，不再每次启动重复一条永远处理不掉的失败。
   Transactions whose process exited now settle instead of repeating an unresolvable failure on every launch.
 
+发布字节：`Vistile_v0.1.54_macos_arm64.dmg` 2,833,839 字节，`sha256 eb2c18711fb90d6d1456a70dce0fc7086566a4b4ee23de4588cdbf0e22b2df60`（与 `gh release view` 的 digest 逐字节相同）；包内 `Info.plist` = `0.1.54 / 68`，二进制 `sha256 b053366d866bc663a4562e453784f5da09c8b863d0ecda2b6fc1706184bbbe89`，`lipo -archs` = `arm64`，`codesign --verify --deep --strict` 通过，`xcrun stapler validate` = `The validate action worked!`。Release run [47668115604](https://github.com/misswell/Vistile/actions/runs/47668115604)，CI run [47668111280](https://github.com/misswell/Vistile/actions/runs/47668111280)。
+
 ## 0.1.52 (66) — 2026-12-06
 
 - 主区停靠默认改为「充满主区」：可调窗口精确铺满主区，工作台里不再四周留空边（真机 1213×724 主区里窗口保留 1264×818 居中）。
