@@ -5,6 +5,8 @@
 - 已结算的恢复事务真的从日志里销掉：结算结论此前没落到 state 上，`prune` 的 `requiresRestore` 判据永远放不过它们，真机报告连续四轮都是「未结束事务 8 条」。
   Settled restore transactions are now actually removed from the journal: the verdict never reached the entry state, so the `requiresRestore` guard in `prune` never released them and four consecutive real runs still reported "8 unfinished transactions".
 
+发布字节：`Vistile_v0.1.55_macos_arm64.dmg` 2,836,832 字节，`sha256 c7d453a41cbb3953572eb2142b1e0fa149da191ede1d4d14b92a233c33188853`（与 `gh release view` 的 digest 逐字节相同）；包内 `Info.plist` = `0.1.55 / 69`，二进制 `sha256 fa166f237237eda28da8327ffb00efc16b196ca22d0fadb10b8e84979cda0971`，`lipo -archs` = `arm64`，`codesign --verify --deep --strict` 通过，`xcrun stapler validate` = `The validate action worked!`。Release run [47669732360](https://github.com/misswell/Vistile/actions/runs/47669732360)，CI run [47669726880](https://github.com/misswell/Vistile/actions/runs/47669726880)。
+
 ## 0.1.54 (68) — 2026-12-06
 
 - 启动恢复从未写入过：它在 `coordinator.start()` 之前跑，调度器相位是 `.closed`，准入一律拒绝。现由恢复路径显式取得会话恢复许可并在收尾还原相位。
