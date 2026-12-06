@@ -1,5 +1,12 @@
 # Vistile
 
+## 0.1.52 (66) — 2026-12-06
+
+- 主区停靠默认改为「充满主区」：可调窗口精确铺满主区，工作台里不再四周留空边（真机 1213×724 主区里窗口保留 1264×818 居中）。
+  The main-area docking default is now "fill": resizable windows occupy the main area exactly, so the workbench no longer leaves empty margins (a 1264×818 window sat centred inside a 1213×724 main area).
+- 旧盘上的 `respectful` 只迁移一次，用户显式选回「尊重原尺寸」不会被再次覆盖。
+  A persisted `respectful` migrates once; an explicit later choice of "keep original size" is preserved.
+
 ## 0.1.51 (65) — 2026-12-06
 
 - 修复第一次创建工作台「刚出现就退出」：过渡在途的自身激活不再转焦点跟随，跟随阶梯读空时补目录刷新，且只有确证换到另一进程才收口。

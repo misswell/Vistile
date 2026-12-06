@@ -121,6 +121,7 @@ struct HotKeyBinding: Codable, Equatable {
 final class SettingsModel: ObservableObject {
     fileprivate enum Key: String {
         case launchAtLogin, hotKeyCode, hotKeyModifiers, opensCurrentWindowWorkbench, density, showsTitles, sortMode, mainAreaDocking
+        case dockingChosen
         case foregroundWidth, foregroundHeight, backgroundClickSwitches, preserveUserGeometry
         case tier, priorityKeys, excludedBundles, orderingStrategy, didCompleteGuidedSetup
         case slotOrder, compactMode, systemLogging
@@ -144,7 +145,12 @@ final class SettingsModel: ObservableObject {
     @Published var showsTitles: Bool { didSet { defaults.set(showsTitles, for: .showsTitles) } }
     @Published var sortMode: OverviewSortMode { didSet { defaults.set(sortMode.rawValue, for: .sortMode) } }
     /// 主区停靠模式：尊重原尺寸（默认）或充满主区（v0.1.41 前的旧语义）。
-    @Published var mainAreaDocking: MainAreaDocking { didSet { defaults.set(mainAreaDocking.rawValue, for: .mainAreaDocking) } }
+    @Published var mainAreaDocking: MainAreaDocking {
+        didSet {
+            defaults.set(mainAreaDocking.rawValue, for: .mainAreaDocking)
+            defaults.set(true, for: .dockingChosen)
+        }
+    }
     @Published var foregroundWidthRatio: Double { didSet { defaults.set(foregroundWidthRatio, for: .foregroundWidth) } }
     @Published var foregroundHeightRatio: Double { didSet { defaults.set(foregroundHeightRatio, for: .foregroundHeight) } }
     @Published var backgroundClickSwitches: Bool { didSet { defaults.set(backgroundClickSwitches, for: .backgroundClickSwitches) } }
@@ -193,6 +199,8 @@ final class SettingsModel: ObservableObject {
     }
     /// 旧版本持久化值的一次性迁移说明；空数组表示这次启动没有可迁移的旧值。
     private(set) var workbenchMigrationNotes: [String] = []
+    /// 这一次启动把盘上的「尊重原尺寸」迁成了「充满主区」：诊断里要能说清为什么变了。
+    private(set) var dockingMigratedFromRespectful = false
     /// 本次启动从持久化值里迁移掉的未实现策略；nil 表示没有发生过迁移。
     private(set) var migratedOrderingStrategy: OrderingStrategy?
     /// 持久化里现在到底存着哪个策略：P0 探针用它确认迁移已写回，不会每次启动重演（方案 §12.1）。
@@ -210,7 +218,7 @@ final class SettingsModel: ObservableObject {
             Key.density.rawValue: LayoutDensity.standard.rawValue,
             Key.showsTitles.rawValue: true,
             Key.sortMode.rawValue: OverviewSortMode.remembered.rawValue,
-            Key.mainAreaDocking.rawValue: MainAreaDocking.respectful.rawValue,
+            Key.mainAreaDocking.rawValue: MainAreaDocking.fill.rawValue,
             Key.foregroundWidth.rawValue: 0.86,
             Key.foregroundHeight.rawValue: 0.88,
             Key.backgroundClickSwitches.rawValue: false,
@@ -236,7 +244,19 @@ final class SettingsModel: ObservableObject {
         density = LayoutDensity(rawValue: defaults.string(for: .density) ?? "") ?? .standard
         showsTitles = defaults.bool(for: .showsTitles)
         sortMode = OverviewSortMode(rawValue: defaults.string(for: .sortMode) ?? "") ?? .remembered
-        mainAreaDocking = MainAreaDocking(rawValue: defaults.string(for: .mainAreaDocking) ?? "") ?? .respectful
+        // 停靠模式：v0.1.52 起默认改为「充满主区」。旧版本会把默认值 .respectful 写进盘里
+        // （设置页一打开就落盘），因此"没选过"和"选过 respectful"在盘上分不开。
+        // 迁移规则：盘上是 respectful 且从未显式改过（没有 dockingChosen 标记）→ 迁到 fill，
+        // 并写回标记，之后用户自己再选 respectful 就不会被再次改掉。
+        let storedDocking = defaults.string(for: .mainAreaDocking)
+        let dockingChosen = defaults.bool(for: .dockingChosen)
+        if storedDocking == MainAreaDocking.respectful.rawValue, !dockingChosen {
+            mainAreaDocking = .fill
+            defaults.set(MainAreaDocking.fill.rawValue, for: .mainAreaDocking)
+            dockingMigratedFromRespectful = true
+        } else {
+            mainAreaDocking = MainAreaDocking(rawValue: storedDocking ?? "") ?? .fill
+        }
         foregroundWidthRatio = defaults.double(for: .foregroundWidth)
         foregroundHeightRatio = defaults.double(for: .foregroundHeight)
         backgroundClickSwitches = defaults.bool(for: .backgroundClickSwitches)

@@ -2,8 +2,11 @@ import Foundation
 import CoreGraphics
 
 /// 主区停靠模式（可设置）：
-/// - `respectful` 尊重原尺寸：放得下主区就原样居中、只写位置，超屏按原宽高比等比收缩；
-/// - `fill` 充满主区：可调窗口精确占满主区（v0.1.41 之前的默认语义）。
+/// - `fill`（默认）充满主区：可调窗口精确占满主区，工作台里不留四周空边；
+/// - `respectful` 尊重原尺寸：放得下主区就原样居中、只写位置，放不下才充满。
+///
+/// 默认改为 `fill`（v0.1.52）：工作台的主区就是用户点开的那块地方，
+/// 让窗口保持桌面上的小尺寸居中，视觉上像"没进工作台"（真机截图四周空 45–95pt）。
 public enum MainAreaDocking: String, Hashable, Sendable, CaseIterable {
     case respectful
     case fill
@@ -14,6 +17,9 @@ public enum MainAreaDocking: String, Hashable, Sendable, CaseIterable {
         case .fill: return "充满主区"
         }
     }
+
+    /// 设置界面的展示顺序：默认项排在最前，避免"看着像没生效"。
+    public static var presentationOrder: [MainAreaDocking] { [.fill, .respectful] }
 }
 
 /// 主区放置决策（方案 §9.1）。把"能不能进主区、以什么方式进"收敛成一次纯计算，
@@ -68,7 +74,7 @@ public enum MainPlacementPolicy {
                               currentFrame: CGRect?,
                               isMovable: Bool,
                               isResizable: Bool,
-                              docking: MainAreaDocking = .respectful) -> MainPlacementDecision {
+                              docking: MainAreaDocking = .fill) -> MainPlacementDecision {
         guard mainRect.width > containmentTolerance, mainRect.height > containmentTolerance else {
             return .unavailable(reason: "主区可用空间不足，无法放下窗口")
         }

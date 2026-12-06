@@ -90,3 +90,36 @@ final class CatalogGenerationTests: XCTestCase {
         XCTAssertNotNil(catalog.axEntry(for: record))
     }
 }
+
+/// 主区停靠：默认必须"充满主区"，且旧盘上的 respectful 只迁移一次。
+@MainActor
+final class DockingSettingsTests: XCTestCase {
+    private func suite() -> UserDefaults {
+        let name = "docking-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        return defaults
+    }
+
+    func testFreshInstallDefaultsToFill() {
+        let defaults = suite()
+        let settings = SettingsModel(defaults: defaults)
+        XCTAssertEqual(settings.mainAreaDocking, .fill,
+                       "新装默认充满主区，否则工作台里窗口四周留空边")
+        XCTAssertFalse(settings.dockingMigratedFromRespectful)
+    }
+
+    func testLegacyRespectfulIsMigratedOnceAndSticks() {
+        let defaults = suite()
+        defaults.set(MainAreaDocking.respectful.rawValue, forKey: "mainAreaDocking")
+        let first = SettingsModel(defaults: defaults)
+        XCTAssertEqual(first.mainAreaDocking, .fill, "旧默认值要迁到充满主区")
+        XCTAssertTrue(first.dockingMigratedFromRespectful, "迁移必须留事实，诊断里能解释为什么变了")
+
+        // 用户随后主动选回「尊重原尺寸」：重启后不得再被改掉。
+        first.mainAreaDocking = .respectful
+        let second = SettingsModel(defaults: defaults)
+        XCTAssertEqual(second.mainAreaDocking, .respectful, "用户显式选择必须被尊重")
+        XCTAssertFalse(second.dockingMigratedFromRespectful)
+    }
+}

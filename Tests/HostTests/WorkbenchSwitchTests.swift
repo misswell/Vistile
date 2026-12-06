@@ -28,6 +28,8 @@ final class WorkbenchSwitchTests: XCTestCase {
 
     private var fixture: HostWorkbenchFixture!
     private var coordinator: WorkbenchSwitchCoordinator!
+    /// 用例声明的停靠模式：必须在 plan 计算之前生效，否则计划与执行用的不是同一套语义。
+    private var dockingOverride: MainAreaDocking?
     private var events: [SessionEvent] = []
     private var statuses: [String] = []
     private var heartbeat: Task<Void, Never>?
@@ -37,6 +39,7 @@ final class WorkbenchSwitchTests: XCTestCase {
     private var b: WindowIdentity { HostFixtures.identity(1) }
 
     override func setUpWithError() throws {
+        dockingOverride = nil
         permissions = FakePermissions()
         catalogSource = FakeCatalogSource()
         processIdentity = FakeProcessIdentity()
@@ -208,6 +211,7 @@ final class WorkbenchSwitchTests: XCTestCase {
                                                  metrics: .shared,
                                                  recorder: recorder,
                                                  scheduler: scheduler)
+        if let dockingOverride { coordinator.mainAreaDocking = dockingOverride }
         coordinator.onEvent = { [weak self] event in self?.events.append(event) }
         coordinator.onStatus = { [weak self] status in self?.statuses.append(status) }
         coordinator.directive = { _ in .proceed }
@@ -245,7 +249,8 @@ final class WorkbenchSwitchTests: XCTestCase {
         let bLiveFrame = await writer.currentFrame(of: try XCTUnwrap(catalogSource.element(for: b)))
         let mainTarget = FocusGeometry.dockedRect(in: fixture.layout.mainRect,
                                                   currentSize: bLiveFrame?.size,
-                                                  isResizable: catalog.record(for: b)?.allowsGeometryControl ?? true)
+                                                  isResizable: catalog.record(for: b)?.allowsGeometryControl ?? true,
+                                                  docking: activeDocking)
         let plan = WorkbenchSwitchPlan(intent: intent,
                                         displayID: displayID,
                                         mainTargetFrame: mainTarget,
@@ -269,12 +274,18 @@ final class WorkbenchSwitchTests: XCTestCase {
             .markingPlanned(frame: planned, displayID: displayID)
     }
 
+    /// 停靠矩形：默认取本用例正在使用的模式（默认充满主区）。
+    /// 只依赖 respectful 语义的用例会显式把 `coordinator.mainAreaDocking` 设成 `.respectful`。
     private func dockedRect(for identity: WindowIdentity) -> CGRect {
         let record = catalog.record(for: identity)
         return FocusGeometry.dockedRect(in: fixture.layout.mainRect,
                                         currentSize: record?.frame.size ?? CGSize(width: 1_280, height: 800),
-                                        isResizable: record?.allowsGeometryControl ?? true)
+                                        isResizable: record?.allowsGeometryControl ?? true,
+                                        docking: activeDocking)
     }
+
+    /// 当前用例使用的停靠模式。协调器一旦建立就以它的值为准，避免"plan 算一次、执行另算一次"。
+    private var activeDocking: MainAreaDocking { dockingOverride ?? coordinator?.mainAreaDocking ?? .fill }
 
     private func element(of identity: WindowIdentity) throws -> AXUIElement {
         try XCTUnwrap(catalogSource.element(for: identity), "替身目录里必须有该窗口的句柄")
@@ -924,6 +935,9 @@ final class WorkbenchSwitchTests: XCTestCase {
 
     func testMinimizedRailTargetIsUnminimizedBeforeGeometryWrite() async throws {
         // 尊重原尺寸后默认尺寸的 B 只写位置；本用例验证的是写尺寸路径，给 B 超屏真实尺寸。
+        // 本用例的期望是「B 超屏收缩写尺寸、A 回原位只写位置」——那是尊重原尺寸的通道组合，
+        // 显式钉住模式，避免默认值变化悄悄改写被测语义。模式必须在算 plan 之前就定好。
+        dockingOverride = .respectful
         let plan = try await beginHappyPath(minimized: [1], bFrame: CGRect(x: 60, y: 60, width: 2_400, height: 1_600))
         XCTAssertEqual(catalog.record(for: b)?.isMinimized, true, "前置事实：B 此刻在 Dock 里")
         XCTAssertEqual(catalog.record(for: b)?.capture, .pausedMinimized)
@@ -1051,6 +1065,7 @@ final class WorkbenchSwitchTests: XCTestCase {
 
     func testHandleMissingForAFewGenerationsIsBridged() async throws {
         // 尊重原尺寸后默认尺寸的 B 只写位置；本用例验证的是写尺寸路径，给 B 超屏真实尺寸。
+        dockingOverride = .respectful
         let plan = try await beginHappyPath(bFrame: CGRect(x: 60, y: 60, width: 2_400, height: 1_600))
         // 制造"目录已换代但整轮句柄读不到"的坏采样（复现实机捕捉权限成串短暂被拒）。
         catalogSource.publishesAX = false
@@ -1089,6 +1104,8 @@ final class WorkbenchSwitchTests: XCTestCase {
     /// 异步生效）时，必须补偿重写而不是把整笔切换判成失败——尺寸+位置通道一直有
     /// 同等补偿兜底，仅位置通道从 v0.1.41 起缺失，真机表现为间歇"切换不成功"。
     func testDelayedPositionEffectIsRetriedAndSwitchStillCommits() async throws {
+        // 仅移动通道才谈得上「位置晚一拍」；默认充满主区会写尺寸，被测通道就不是这条了。
+        dockingOverride = .respectful
         let plan = try await beginHappyPath()
         writer.setScript(.delaysPositionOnce, for: try element(of: b))
 

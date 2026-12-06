@@ -59,7 +59,7 @@ public enum FocusGeometry {
     public static func dockedRect(in mainRect: CGRect,
                                   currentSize: CGSize?,
                                   isResizable: Bool,
-                                  docking: MainAreaDocking = .respectful) -> CGRect {
+                                  docking: MainAreaDocking = .fill) -> CGRect {
         guard mainRect.width > 1, mainRect.height > 1 else { return mainRect }
         guard isResizable, docking == .respectful,
               let fits = centeredOriginalRect(in: mainRect, size: currentSize) else {

@@ -3122,7 +3122,8 @@ final class WorkbenchTests: XCTestCase {
         let mainRect = CGRect(x: 0, y: 0, width: 1_200, height: 800)
         let frame = CGRect(x: 40, y: 20, width: 900, height: 600)
         let decision = MainPlacementPolicy.decide(mainRect: mainRect, currentFrame: frame,
-                                                  isMovable: true, isResizable: true)
+                                                  isMovable: true, isResizable: true,
+                                                  docking: .respectful)
         guard case let .moveOnly(origin, size) = decision else {
             return XCTFail("放得下就该只动位置：\(decision)")
         }
@@ -3149,13 +3150,14 @@ final class WorkbenchTests: XCTestCase {
         let mainRect = CGRect(x: 0, y: 0, width: 1_200, height: 800)
         XCTAssertEqual(FocusGeometry.dockedRect(in: mainRect,
                                                 currentSize: CGSize(width: 900, height: 600),
-                                                isResizable: true),
+                                                isResizable: true, docking: .respectful),
                        CGRect(x: 150, y: 100, width: 900, height: 600))
         XCTAssertEqual(FocusGeometry.dockedRect(in: mainRect,
                                                 currentSize: CGSize(width: 2_400, height: 1_000),
-                                                isResizable: true),
+                                                isResizable: true, docking: .respectful),
                        mainRect, "放不下就给主区大小")
-        XCTAssertEqual(FocusGeometry.dockedRect(in: mainRect, currentSize: nil, isResizable: true),
+        XCTAssertEqual(FocusGeometry.dockedRect(in: mainRect, currentSize: nil,
+                                                isResizable: true, docking: .respectful),
                        mainRect, "尺寸未知时退主区，不猜一个数")
     }
 
@@ -3165,7 +3167,8 @@ final class WorkbenchTests: XCTestCase {
         let mainRect = CGRect(x: 0, y: 0, width: 1_200, height: 800)
         let frame = CGRect(x: 40, y: 20, width: 900, height: 600)
         let decision = MainPlacementPolicy.decide(mainRect: mainRect, currentFrame: frame,
-                                                  isMovable: false, isResizable: true)
+                                                  isMovable: false, isResizable: true,
+                                                  docking: .respectful)
         XCTAssertNotNil(decision.targetFrame,
                         "可调窗口不得因 isMovable 采样为 false 被拒绝：\(decision)")
         guard case .moveOnly = decision else {
@@ -3175,10 +3178,37 @@ final class WorkbenchTests: XCTestCase {
         let oversized = MainPlacementPolicy.decide(
             mainRect: mainRect,
             currentFrame: CGRect(x: -400, y: 0, width: 2_400, height: 1_600),
-            isMovable: false, isResizable: true)
+            isMovable: false, isResizable: true, docking: .respectful)
         guard case .resizeAndMove = oversized else {
             return XCTFail("超屏可调窗口走收缩写入：\(oversized)")
         }
+    }
+
+    /// 默认停靠就是"充满主区"：不传 docking 也必须精确占满，否则工作台里四周留空边。
+    /// 真机证据（0.1.51）：`[写入] 2296:… 方式=仅移动 目标=147,99 1264x818`，
+    /// 主区是 1213x724 而窗口保留 1264x818 居中，看起来像"没进工作台"。
+    func testDefaultDockingFillsTheMainArea() {
+        let mainRect = CGRect(x: 0, y: 0, width: 1_213, height: 724)
+        let frame = CGRect(x: 58, y: 152, width: 1_264, height: 818)
+        XCTAssertEqual(MainPlacementPolicy.decide(mainRect: mainRect, currentFrame: frame,
+                                                  isMovable: true, isResizable: true),
+                       .resizeAndMove(target: mainRect),
+                       "默认（充满主区）必须精确占满，可调窗口不能保留桌面尺寸居中")
+        XCTAssertEqual(FocusGeometry.dockedRect(in: mainRect, currentSize: frame.size,
+                                                isResizable: true),
+                       mainRect)
+    }
+
+    /// 显式选「尊重原尺寸」时仍保留旧语义：放得下就只写位置。
+    func testExplicitRespectfulDockingKeepsOriginalSize() {
+        let mainRect = CGRect(x: 0, y: 0, width: 1_213, height: 724)
+        let frame = CGRect(x: 58, y: 152, width: 800, height: 500)
+        guard case let .moveOnly(_, size) = MainPlacementPolicy.decide(mainRect: mainRect, currentFrame: frame,
+                                                                     isMovable: true, isResizable: true,
+                                                                     docking: .respectful) else {
+            return XCTFail("尊重原尺寸：放得下必须走仅移动")
+        }
+        XCTAssertEqual(size, frame.size)
     }
 
     /// 充满主区模式（v0.1.41 前的旧语义）：可调窗口精确占满；固定尺寸窗口语义不变。

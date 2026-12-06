@@ -109,7 +109,7 @@ public struct SessionPolicy: Hashable, Sendable {
                 foregroundWidthRatio: Double = 0.86,
                 foregroundHeightRatio: Double = 0.88,
                 foregroundEdgeInset: CGFloat = 32,
-                mainAreaDocking: MainAreaDocking = .respectful,
+                mainAreaDocking: MainAreaDocking = .fill,
                 density: LayoutDensity = .standard,
                 tier: CaptureTier = .balanced,
                 reduceMotion: Bool = false,

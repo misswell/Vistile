@@ -17,7 +17,7 @@ import VistileCore
 final class WorkbenchSwitchCoordinator {
     var onEvent: ((SessionEvent) -> Void)?
     /// 主区停靠模式（设置可切换）：写前实读的放置决策必须与 reducer 计划同一份。
-    var mainAreaDocking: MainAreaDocking = .respectful
+    var mainAreaDocking: MainAreaDocking = .fill
 
     var onStatus: ((String) -> Void)?
 
