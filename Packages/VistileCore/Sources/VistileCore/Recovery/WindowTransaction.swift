@@ -381,6 +381,17 @@ public struct SessionJournal: Hashable, Sendable, Codable {
         }
     }
 
+    /// 把一条事务标记为"不必再恢复"。
+    ///
+    /// 结算（窗口销毁、进程退出、几何已回原位）发生在恢复路径里，但日志里的 state 仍是
+    /// `.written`；不把它落到 state 上，`prune` 的 `requiresRestore` 判据就会让这条永远清不掉
+    /// ——真机 0.1.51–0.1.54 那 8 条进程已退出的事务就是这样累积下来的。
+    public mutating func markSettled(identity: WindowIdentity, sessionID: UUID) {
+        guard let entry = entries[identity.journalKey], entry.sessionID == sessionID else { return }
+        guard entry.state.requiresRestore else { return }
+        entries[identity.journalKey] = entry.markingRestored()
+    }
+
     /// 会话内仍待恢复的身份，供退出兜底与诊断使用。
     public func unfinishedIdentities(sessionID: UUID) -> [WindowIdentity] {
         entries.values.filter { $0.sessionID == sessionID && $0.state.requiresRestore }

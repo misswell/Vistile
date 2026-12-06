@@ -289,6 +289,22 @@ final class RecoveryCoordinator {
                 recorder?.updateRow(application: result.applicationName, version: "", restore: .passed)
             }
         }
+        // 已结算的条目必须从日志里销掉。只记结论不清理，同一批历史事务会在每次启动时
+        // 重新出现、重复一条永远处理不掉的失败（真机 0.1.51–0.1.54 累积 8 条，
+        // 报告里始终显示「未结束事务 8 条」）。
+        // 结算发生在恢复路径里，但日志里的 state 还是 .written；先把"不必再恢复"落到 state 上，
+        // 再按既有语义清理。少了这一步，进程已退出的那批条目每次启动都重演一遍
+        // （真机 0.1.51–0.1.54 累积了 8 条，报告里始终显示「未结束事务 8 条」）。
+        let settled = results.filter { $0.outcome.isSettled }
+        if !settled.isEmpty {
+            let sessionID = store.currentSessionID
+            _ = await store.markSettled(identities: settled.map(\.identity), sessionID: sessionID)
+            let identities = store.settledIdentities(sessionID: sessionID)
+            if !identities.isEmpty {
+                _ = await store.clearSettled(sessionID: sessionID, settledIdentities: identities)
+            }
+        }
+
         return results
     }
 

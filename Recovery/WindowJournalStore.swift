@@ -244,6 +244,20 @@ final class WindowJournalStore {
         }, label: "remove \(identity)", expectedRevision: expectedRevision)
     }
 
+    /// 把"已结算、不必再恢复"落到日志的 state 上。
+    ///
+    /// 恢复路径判定窗口销毁/进程退出/几何已回原位时只回报结论，日志里的 state 还是 `.written`；
+    /// `prune` 的 `requiresRestore` 判据因此永远放不过它们——真机 0.1.51–0.1.54 那 8 条
+    /// 进程已退出的历史事务就是这样每次启动都重演一遍。
+    @discardableResult
+    func markSettled(identities: [WindowIdentity], sessionID: UUID) async -> JournalWrite {
+        guard !identities.isEmpty else { return .persisted }
+        return await mutate({ journal in
+            for identity in identities { journal.markSettled(identity: identity, sessionID: sessionID) }
+            return .accept
+        }, label: "markSettled \(identities.count) 条")
+    }
+
     /// 只清指定会话中已经结束的条目：其他会话、以及本会话未完成/失败过的记录必须留下（方案 §6.4）。
     func clearSettled(sessionID: UUID, settledIdentities: [WindowIdentity]) async -> JournalWrite {
         await mutate({ journal in

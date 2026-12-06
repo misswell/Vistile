@@ -185,6 +185,57 @@ final class LaunchRestoreTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
         UserDefaults(suiteName: defaultsName)?.removePersistentDomain(forName: defaultsName)
     }
+
+    /// 进程已经退出的历史事务必须被结算，否则每次启动都重复一条永远处理不掉的失败。
+    /// 真机证据：0.1.51–0.1.54 的 journal 里累积了 8 条，全部卡在
+    /// 「目录中还没有该窗口的记录，无法确认它是否仍存在」。
+    func testTransactionForExitedProcessIsSettledNotDeferred() async throws {
+        let permissions = FakePermissions()
+        let source = FakeCatalogSource()   // 目录里没有这个窗口：进程早已退出
+        let catalog = WindowCatalog(permissions: permissions,
+                                    axSource: source,
+                                    contentSource: source,
+                                    displaySource: FakeDisplaySource(displays: [HostFixtures.display]))
+        let identity = HostFixtures.identity(0)
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("exited-restore-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = WindowJournalStore(fileName: "session-journal.json",
+                                       sessionID: UUID(),
+                                       baseDirectory: directory)
+        let entry = WindowTransaction(sessionID: store.currentSessionID,
+                                      identity: identity,
+                                      bundleID: "com.test.app\(identity.windowID)",
+                                      originalFrame: FakeCatalogSource.frame(for: 0),
+                                      originalDisplayID: HostFixtures.display.id)
+            .markingPlanned(frame: FakeCatalogSource.frame(for: 0).offsetBy(dx: 50, dy: 50),
+                            displayID: HostFixtures.display.id)
+            .markingWritten(readBack: FakeCatalogSource.frame(for: 0).offsetBy(dx: 50, dy: 50),
+                            displayID: HostFixtures.display.id)
+        _ = await store.apply(entry)
+
+        // 进程身份变了：这条事务对应的进程已经不在了。
+        let identities = FakeProcessIdentity()
+        identities.markProcessRestarted(processID: identity.processID)
+        let defaultsName = "exited-restore-\(UUID().uuidString)"
+        let settings = SettingsModel(defaults: UserDefaults(suiteName: defaultsName)!)
+        let recovery = RecoveryCoordinator(store: store,
+                                           writer: FakeGeometryWriter(),
+                                           catalog: catalog,
+                                           settings: settings,
+                                           permissions: permissions,
+                                           processIdentity: identities,
+                                           scheduler: GeometryOperationScheduler())
+        let results = await recovery.restoreOnLaunch()
+        let restored = try XCTUnwrap(results.first)
+        XCTAssertEqual(restored.outcome, .windowGone,
+                       "进程已退出的事务必须结算成 windowGone，不能一直 defer：\(restored.outcome)")
+        // 结算必须同时把条目从日志里销掉，否则下次启动又会重演一遍。
+        XCTAssertTrue(store.unfinished.isEmpty,
+                      "已结算的事务不能留在日志里：还剩 \(store.unfinished.count) 条")
+        try? FileManager.default.removeItem(at: directory)
+        UserDefaults(suiteName: defaultsName)?.removePersistentDomain(forName: defaultsName)
+    }
 }
 
 /// 补偿写入不得抹掉第一次已发生的改变。
@@ -237,53 +288,5 @@ final class GeometryCompensationReportTests: XCTestCase {
 
         let merged = AXWindowResolver.preferredReport(first: first, compensated: compensated)
         XCTAssertEqual(merged.readBack, moved, "补偿读不回时，第一次的读回是唯一证据")
-    }
-
-    /// 进程已经退出的历史事务必须被结算，否则每次启动都重复一条永远处理不掉的失败。
-    /// 真机证据：0.1.51–0.1.54 的 journal 里累积了 8 条，全部卡在
-    /// 「目录中还没有该窗口的记录，无法确认它是否仍存在」。
-    func testTransactionForExitedProcessIsSettledNotDeferred() async throws {
-        let permissions = FakePermissions()
-        let source = FakeCatalogSource()   // 目录里没有这个窗口：进程早已退出
-        let catalog = WindowCatalog(permissions: permissions,
-                                    axSource: source,
-                                    contentSource: source,
-                                    displaySource: FakeDisplaySource(displays: [HostFixtures.display]))
-        let identity = HostFixtures.identity(0)
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("exited-restore-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let store = WindowJournalStore(fileName: "session-journal.json",
-                                       sessionID: UUID(),
-                                       baseDirectory: directory)
-        let entry = WindowTransaction(sessionID: store.currentSessionID,
-                                      identity: identity,
-                                      bundleID: "com.test.app\(identity.windowID)",
-                                      originalFrame: FakeCatalogSource.frame(for: 0),
-                                      originalDisplayID: HostFixtures.display.id)
-            .markingPlanned(frame: FakeCatalogSource.frame(for: 0).offsetBy(dx: 50, dy: 50),
-                            displayID: HostFixtures.display.id)
-            .markingWritten(readBack: FakeCatalogSource.frame(for: 0).offsetBy(dx: 50, dy: 50),
-                            displayID: HostFixtures.display.id)
-        _ = await store.apply(entry)
-
-        // 进程身份变了：这条事务对应的进程已经不在了。
-        let identities = FakeProcessIdentity()
-        identities.markProcessRestarted(processID: identity.processID)
-        let defaultsName = "exited-restore-\(UUID().uuidString)"
-        let settings = SettingsModel(defaults: UserDefaults(suiteName: defaultsName)!)
-        let recovery = RecoveryCoordinator(store: store,
-                                           writer: FakeGeometryWriter(),
-                                           catalog: catalog,
-                                           settings: settings,
-                                           permissions: permissions,
-                                           processIdentity: identities,
-                                           scheduler: GeometryOperationScheduler())
-        let results = await recovery.restoreOnLaunch()
-        let restored = try XCTUnwrap(results.first)
-        XCTAssertEqual(restored.outcome, .windowGone,
-                       "进程已退出的事务必须结算成 windowGone，不能一直 defer：\(restored.outcome)")
-        try? FileManager.default.removeItem(at: directory)
-        UserDefaults(suiteName: defaultsName)?.removePersistentDomain(forName: defaultsName)
     }
 }

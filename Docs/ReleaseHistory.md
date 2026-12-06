@@ -1,5 +1,10 @@
 # Vistile
 
+## 0.1.55 (69) — 2026-12-06
+
+- 已结算的恢复事务真的从日志里销掉：结算结论此前没落到 state 上，`prune` 的 `requiresRestore` 判据永远放不过它们，真机报告连续四轮都是「未结束事务 8 条」。
+  Settled restore transactions are now actually removed from the journal: the verdict never reached the entry state, so the `requiresRestore` guard in `prune` never released them and four consecutive real runs still reported "8 unfinished transactions".
+
 ## 0.1.54 (68) — 2026-12-06
 
 - 启动恢复从未写入过：它在 `coordinator.start()` 之前跑，调度器相位是 `.closed`，准入一律拒绝。现由恢复路径显式取得会话恢复许可并在收尾还原相位。
