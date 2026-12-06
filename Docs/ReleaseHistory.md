@@ -7,6 +7,8 @@
 - 旧盘上的 `respectful` 只迁移一次，用户显式选回「尊重原尺寸」不会被再次覆盖。
   A persisted `respectful` migrates once; an explicit later choice of "keep original size" is preserved.
 
+发布字节：`Vistile_v0.1.52_macos_arm64.dmg` 2,832,226 字节，`sha256 2349d4888feff3b6a4d83699a4dadb183c8e7857f086324c7d0f219face0afb8`（与 `gh release view` 的 digest 逐字节相同）；包内 `Info.plist` = `0.1.52 / 66`，二进制 `sha256 8441f1c130b2656e98d0991ce06d3103f53552b5968040805a7941c59be87b04`，`lipo -archs` = `arm64`，`codesign --verify --deep --strict` 通过，`xcrun stapler validate` = `The validate action worked!`。Release run [47664631305](https://github.com/misswell/Vistile/actions/runs/47664631305)，CI run [47664626453](https://github.com/misswell/Vistile/actions/runs/47664626453)。
+
 ## 0.1.51 (65) — 2026-12-06
 
 - 修复第一次创建工作台「刚出现就退出」：过渡在途的自身激活不再转焦点跟随，跟随阶梯读空时补目录刷新，且只有确证换到另一进程才收口。
