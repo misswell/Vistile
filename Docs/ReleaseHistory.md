@@ -5,6 +5,8 @@
 - 六周前的遗留恢复事务清掉了：结算结论没落到 state 上（`prune` 的 `requiresRestore` 放不过），清理又按「当前会话」过滤（历史条目各自带旧 sessionID）。现在按身份清理，不看会话归属；实测启动前 8 条 → 启动后 0 条，探针「退出恢复」首次通过。
   Six-week-old leftover restore transactions are finally gone: the verdict never reached the entry state, and pruning filtered by the current session while the entries carried their own old session IDs. Pruning is now identity-based; 8 entries before launch → 0 after, and the probe's quit-restore item passes for the first time.
 
+发布字节：`Vistile_v0.1.56_macos_arm64.dmg` 2,838,595 字节，`sha256 973a573ed3854a19e60b0509b1b0f3c0ad3d33faca1969a012b40239800faaf1`（与 `gh release view` 的 digest 逐字节相同）；包内 `Info.plist` = `0.1.56 / 70`，二进制 `sha256 9b9e419c8992a3b68245dd8c83dac98e2bb464f3a6731de69378274d9e68a26b`，`lipo -archs` = `arm64`，`codesign --verify --deep --strict` 通过，`xcrun stapler validate` = `The validate action worked!`。Release run [47671600188](https://github.com/misswell/Vistile/actions/runs/47671600188)，CI run [47671593588](https://github.com/misswell/Vistile/actions/runs/47671593588)。
+
 ## 0.1.55 (69) — 2026-12-06
 
 - 已结算的恢复事务真的从日志里销掉：结算结论此前没落到 state 上，`prune` 的 `requiresRestore` 判据永远放不过它们，真机报告连续四轮都是「未结束事务 8 条」。
