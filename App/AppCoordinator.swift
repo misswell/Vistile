@@ -72,6 +72,11 @@ final class AppCoordinator {
     var isOpeningCurrentWindowWorkbench: Bool { directEntryTask != nil || directWorkbenchTarget != nil }
     private var focusFollowTask: Task<Void, Never>?
     private var focusFollowRevision: UInt64 = 0
+    /// 最近一次由我们自己发出的激活/置前时刻：这段时间内的焦点通知是我们的回声，不是用户意图。
+    private var selfActivationStamp: CFTimeInterval = 0
+    private var lastFocusFollowStamp: CFTimeInterval = 0
+    /// 回声窗与冷却间隔的判据在核心层，宿主只喂时钟。
+    private let focusFollowGuard = FocusFollowGuard()
     private(set) var selectionReviewTask: Task<Void, Never>?
     private let focusReader: GeometryWriting
     var frontmostProcessID: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
@@ -170,6 +175,9 @@ final class AppCoordinator {
         NSApp.activate(ignoringOtherApps: true)
         _ = NSRunningApplication.current.activate(options: [.activateIgnoringOtherApps])
     }
+
+    /// 我们自己把某个应用带到前台：登记时刻，供焦点跟随识别回声。
+    func noteSelfActivation() { selfActivationStamp = CACurrentMediaTime() }
 
     /// 排空完成回调（宿主侧事件）：`drainGeometry` 发出后，只有这里才算"几何任务已终止"。
     /// 核心层目前没有对应的回执事件，宿主先把事实暴露出来，reducer 补上后改成 dispatch（方案 §5.4）。
@@ -288,6 +296,7 @@ final class AppCoordinator {
         }
         focus.onEvent = { [weak self] event in self?.dispatch(event) }
         focus.onStatus = { [weak self] text in self?.log("focus", text) }
+        focus.onSelfActivation = { [weak self] in self?.noteSelfActivation() }
         focus.cardRectProvider = { [weak self] identity in self?.cardRects[identity] }
         focus.textureProvider = { [weak self] identity in self?.renderer.texture(for: identity) }
         // 过期的过渡不许再改状态：宿主用状态机自己那一次令牌判定。
@@ -699,6 +708,22 @@ final class AppCoordinator {
 
     func requestWorkbenchFocusFollow() {
         guard canFollowWorkbenchFocus else { return }
+        // 回声与节流：我们自己刚激活过目标应用（进入/交换的 confirmActivation），
+        // 紧随其后的焦点通知是我们造成的；同一次会话里连续跟随也要有最小间隔，
+        // 否则 A/B 两个窗口会互相把对方当成"用户切过去了"，界面来回翻。
+        let now = CACurrentMediaTime()
+        switch focusFollowGuard.decide(now: now,
+                                       lastSelfActivation: selfActivationStamp > 0 ? selfActivationStamp : nil,
+                                       lastFollow: lastFocusFollowStamp > 0 ? lastFocusFollowStamp : nil) {
+        case .follow:
+            break
+        case let .echo(elapsed):
+            log("focus", "跟随请求跳过：距我们自己激活 \(Int(elapsed * 1000))ms，属回声")
+            return
+        case let .cooling(elapsed):
+            log("focus", "跟随请求跳过：距上次跟随 \(Int(elapsed * 1000))ms，在冷却窗内")
+            return
+        }
         focusFollowTask?.cancel()
         focusFollowRevision &+= 1
         let revision = focusFollowRevision
@@ -711,12 +736,19 @@ final class AppCoordinator {
             try? await Task.sleep(nanoseconds: 400_000_000)
             guard let self else { return }
             defer { if self.focusFollowRevision == revision { self.focusFollowTask = nil } }
+            self.lastFocusFollowStamp = CACurrentMediaTime()
+            // 受控目标就是"我们刚刚激活的那个应用"。它的 pid 在前台只能说明"我们的激活生效了"，
+            // 不能当成"用户切走了"——首次进入时 AX 还在冷启动，句柄常常读不到，把这种读数
+            // 当成离开证据会让工作台刚出现就整场退出（真机日志实证）。
             var unresolvedPID: pid_t?
-            for attempt in 0..<6 {
+            var sawDifferentFrontmost = false
+            for attempt in 0..<8 {
                 guard !Task.isCancelled, self.focusFollowRevision == revision,
                       self.state.sessionID == sessionID, self.state.sessionEpoch == epoch,
                       self.canFollowWorkbenchFocus else { return }
                 if let pid = self.frontmostProcessID(), pid != ProcessInfo.processInfo.processIdentifier {
+                    let controlled = self.state.phase.controlledTarget?.processID
+                    if pid != controlled { sawDifferentFrontmost = true }
                     let focused = await self.focusReader.focusedWindow(pid: pid)
                     guard !Task.isCancelled, self.focusFollowRevision == revision,
                           self.state.sessionID == sessionID, self.state.sessionEpoch == epoch,
@@ -734,18 +766,36 @@ final class AppCoordinator {
                         }
                         return
                     }
-                    unresolvedPID = pid
+                    // 读不到句柄时先补一轮目录：首次进入的冷启动常常是"这一代句柄表还没建好"。
+                    if attempt == 2 || attempt == 5 {
+                        await self.catalog.refreshAndWait(reason: .windowEvent)
+                        guard !Task.isCancelled, self.focusFollowRevision == revision,
+                              self.state.sessionID == sessionID, self.state.sessionEpoch == epoch,
+                              self.canFollowWorkbenchFocus else { return }
+                        if let focused,
+                           let fresh = self.catalog.record(forAXElement: focused.element, processID: pid),
+                           self.state.records[fresh.identity] != nil {
+                            self.dispatch(.externalWindowFocused(fresh.identity))
+                            return
+                        }
+                    }
+                    if pid != controlled { unresolvedPID = pid }
                 }
                 if !self.state.isDiscoveryInFlight { self.dispatch(.reconcileTick) }
-                if attempt < 5 { try? await Task.sleep(nanoseconds: 120_000_000) }
+                if attempt < 7 { try? await Task.sleep(nanoseconds: 150_000_000) }
             }
             guard !Task.isCancelled, self.focusFollowRevision == revision,
                   self.state.sessionID == sessionID, self.state.sessionEpoch == epoch,
                   self.canFollowWorkbenchFocus else { return }
-            if let pid = unresolvedPID, self.frontmostProcessID() == pid,
+            // 只有"确实换到了另一个进程、且整段阶梯里它一直在前台"才允许收口。
+            // 前台仍是受控进程（哪怕它的具体窗口读不到）一律保持会话：读不到不是离开证据。
+            let frontmost = self.frontmostProcessID()
+            let controlledPID = self.state.phase.controlledTarget?.processID
+            if let pid = unresolvedPID, frontmost == pid, pid != controlledPID, sawDifferentFrontmost,
                self.state.workbench.pendingReplacement?.processID != pid {
                 self.dispatch(.workbenchFocusUnavailable(reason: "可能的问题：当前窗口暂时无法可靠识别。处理方法：已保留原生窗口，请稍后从总览重新选择。"))
-            } else if let closed = self.state.workbench.pendingReplacement {
+            } else if let closed = self.state.workbench.pendingReplacement,
+                      frontmost != closed.processID || frontmost == nil {
                 self.dispatch(.workbenchReplacementResolved(closed: closed, candidate: nil))
             }
         }
@@ -2455,6 +2505,12 @@ final class AppCoordinator {
     /// 被当成用户离开、整段会话静默退出）。交换与模式过渡在途时不插话——
     /// 那时候前台归属由执行器自己的写入读回判定，否则我们自己的唤起会被误读成用户离开。
     private func verifyControlledWindowIsFrontmost(_ target: WindowIdentity, trigger: String) {
+        // 进入工作台的过渡期间，这次激活是我们自己发出的：跟随阶梯此时既没有"用户意图"可跟随，
+        // 又最容易在冷启动的 AX 上读空，跟着跑只会制造一次假的离开。交给执行器的写入读回判定。
+        if state.workbench.modeTransition.isTransitioning {
+            log("focus", "核对受控窗口 \(target.journalKey) 跳过（模式过渡在途）：\(trigger)")
+            return
+        }
         if canFollowWorkbenchFocus {
             requestWorkbenchFocusFollow()
             return

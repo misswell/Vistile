@@ -11,6 +11,8 @@ import VistileCore
 final class FocusCoordinator {
     var onEvent: ((SessionEvent) -> Void)?
     var onStatus: ((String) -> Void)?
+    /// 我们自己发出了"把某个应用带到前台"的动作：宿主据此识别焦点回声。
+    var onSelfActivation: (() -> Void)?
 
     /// 卡片画面矩形（CG 全局）由总览布局提供，代理不能自己猜起点。
     var cardRectProvider: ((WindowIdentity) -> CGRect?)?
@@ -452,6 +454,8 @@ final class FocusCoordinator {
         let report = await bringToFront(record: record,
                                        element: catalog.axEntry(for: record)?.element,
                                        permit: permit)
+        // 只要真的发过激活，紧随其后的焦点通知就是我们自己造成的。
+        if report.activationRequested { onSelfActivation?() }
         // §20.2 把"激活"单列为一个采样端点：它和几何写入是两次不同的跨进程往返，
         // 混在过渡总耗时里就看不出到底是前景化慢还是写入慢。
         metrics.measure("激活+Raise",

@@ -1,5 +1,14 @@
 # Vistile
 
+## 0.1.51 (65) — 2026-12-06
+
+- 修复第一次创建工作台「刚出现就退出」：过渡在途的自身激活不再转焦点跟随，跟随阶梯读空时补目录刷新，且只有确证换到另一进程才收口。
+  Fixes "the workbench exits right after it appears" on first entry: self-activation during the mode transition no longer starts a focus follow, the follow ladder refreshes the catalog before giving up, and it only concludes after a confirmed switch to another process.
+- 修复工作台内主区 A/B 来回翻：新增焦点跟随准入（自身激活后 1.0s 回声窗、连续跟随 0.9s 冷却）。
+  Fixes A/B churn in the main area: adds a focus-follow admission guard (1.0 s echo window after self-activation, 0.9 s cooldown between follows).
+- `workbenchFocusUnavailable` 不再无条件整场退出：读不到不是用户离开，只有未了替补义务才收口。
+  `workbenchFocusUnavailable` no longer tears the session down unconditionally: unreadable is not "the user left"; only an unresolved replacement obligation concludes.
+
 ## 0.1.50 (64) — 2026-12-05
 
 - AX 执行器按进程分道（道内串行、道间并发，进程道上限 4；写入与恢复走独立共享道），目录刷新跨进程扇出读取；消息超时分级（发现 0.5s / 交互 1.0s）且写路径重绑元素超时。

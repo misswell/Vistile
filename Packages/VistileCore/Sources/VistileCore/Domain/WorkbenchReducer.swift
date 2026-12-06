@@ -28,7 +28,16 @@ public enum WorkbenchReducer {
             return resolveReplacement(&state, closed: closed, candidate: candidate)
         case let .workbenchFocusUnavailable(reason):
             guard isEngaged(state) else { return [] }
+            // 中文：「读不到」不是「用户走了」。工作台刚出现时目标应用还在冷启动，
+            // 句柄表常常这一代还没建好；此时整场退出会把用户刚打开的工作台立刻关掉。
+            // 只有确实有"被关闭的主窗口需要替补"这种未了义务时，无法识别才必须收口。
+            // English: "unreadable" is not "the user left". Keep the session unless a
+            // closed main window still needs a replacement decision.
+            let needsReplacement = state.workbench.pendingReplacement != nil
             clearPendingFocus(&state)
+            guard needsReplacement else {
+                return [.presentHint(.restrictedWindow(reason))]
+            }
             return SessionReducer.exitToHidden(&state) + [.presentHint(.restrictedWindow(reason))]
         case let .overviewCardSelected(identity, _, _):
             clearPendingFocus(&state)

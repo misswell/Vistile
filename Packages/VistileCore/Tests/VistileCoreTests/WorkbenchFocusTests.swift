@@ -416,13 +416,26 @@ final class WorkbenchFocusTests: XCTestCase {
         XCTAssertEqual(try switchPlan(&state, effects).intent.to, records[2].identity)
     }
 
-    func testUnresolvableExternalFocusSafelyExitsAndRejectsLateIntent() throws {
+    /// 读不到外部窗口的句柄时不许整场退出：工作台刚出现时目标应用还在冷启动，
+    /// 这一代句柄表读空是常态。会话保留，只提示；下一次通知仍然算数。
+    func testUnreadableExternalFocusKeepsTheSession() throws {
         var (state, records) = try entered()
+        let effects = Fixtures.dispatch(&state, .workbenchFocusUnavailable(reason: "请从总览重新选择"))
+        XCTAssertTrue(state.phase.isVisible, "读不到不是用户离开，工作台必须留在屏幕上")
+        XCTAssertFalse(effects.contains(.hideWorkbench))
+        XCTAssertTrue(effects.contains(.presentHint(.restrictedWindow("请从总览重新选择"))))
+        XCTAssertEqual(state.workbench.placement.main, records[0].identity)
+        XCTAssertFalse(Fixtures.dispatch(&state, .externalWindowFocused(records[1].identity)).isEmpty,
+                       "会话还在，后续的真实外部焦点必须仍能驱动交换")
+    }
+
+    /// 主窗口被关掉、替补还没定的时候，无法识别必须收口：否则界面停在半套工作台。
+    func testUnreadableExternalFocusWithPendingReplacementExits() throws {
+        var (state, records) = try entered()
+        state.workbench.pendingReplacement = records[0].identity
         let effects = Fixtures.dispatch(&state, .workbenchFocusUnavailable(reason: "请从总览重新选择"))
         XCTAssertFalse(state.phase.isVisible)
         XCTAssertTrue(effects.contains(.hideWorkbench))
-        XCTAssertTrue(effects.contains(.presentHint(.restrictedWindow("请从总览重新选择"))))
-        XCTAssertTrue(Fixtures.dispatch(&state, .externalWindowFocused(records[1].identity)).isEmpty)
     }
 
     func testSupersededManualSwitchKeepsOldGeometryForLatestExternalPlanWithoutFocusWrites() throws {
