@@ -250,12 +250,22 @@ final class WindowJournalStore {
     /// `prune` 的 `requiresRestore` 判据因此永远放不过它们——真机 0.1.51–0.1.54 那 8 条
     /// 进程已退出的历史事务就是这样每次启动都重演一遍。
     @discardableResult
-    func markSettled(identities: [WindowIdentity], sessionID: UUID) async -> JournalWrite {
+    func markSettled(identities: [WindowIdentity]) async -> JournalWrite {
         guard !identities.isEmpty else { return .persisted }
         return await mutate({ journal in
-            for identity in identities { journal.markSettled(identity: identity, sessionID: sessionID) }
+            for identity in identities { journal.markSettled(identity: identity) }
             return .accept
         }, label: "markSettled \(identities.count) 条")
+    }
+
+    /// 清掉已结算的身份（不看会话归属）：启动恢复结算的是历史会话的条目。
+    @discardableResult
+    func pruneSettled(identities: [WindowIdentity]) async -> JournalWrite {
+        guard !identities.isEmpty else { return .persisted }
+        return await mutate({ journal in
+            journal.pruneSettled(identities: identities)
+            return .accept
+        }, label: "pruneSettled \(identities.count) 条")
     }
 
     /// 只清指定会话中已经结束的条目：其他会话、以及本会话未完成/失败过的记录必须留下（方案 §6.4）。

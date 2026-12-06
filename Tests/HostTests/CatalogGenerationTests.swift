@@ -233,6 +233,9 @@ final class LaunchRestoreTests: XCTestCase {
         // 结算必须同时把条目从日志里销掉，否则下次启动又会重演一遍。
         XCTAssertTrue(store.unfinished.isEmpty,
                       "已结算的事务不能留在日志里：还剩 \(store.unfinished.count) 条")
+        // 历史会话留下的条目：journal 里的 sessionID 是几周前那次的，
+        // 清理不能按"当前会话"过滤（真机那 8 条创建于 2026-10-23/24，一直清不掉）。
+        XCTAssertNil(store.entry(for: identity), "条目必须真的从日志里消失，不只是不再计入未完成")
         try? FileManager.default.removeItem(at: directory)
         UserDefaults(suiteName: defaultsName)?.removePersistentDomain(forName: defaultsName)
     }

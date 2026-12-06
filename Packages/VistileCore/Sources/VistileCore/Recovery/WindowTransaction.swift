@@ -384,12 +384,24 @@ public struct SessionJournal: Hashable, Sendable, Codable {
     /// 把一条事务标记为"不必再恢复"。
     ///
     /// 结算（窗口销毁、进程退出、几何已回原位）发生在恢复路径里，但日志里的 state 仍是
-    /// `.written`；不把它落到 state 上，`prune` 的 `requiresRestore` 判据就会让这条永远清不掉
-    /// ——真机 0.1.51–0.1.54 那 8 条进程已退出的事务就是这样累积下来的。
-    public mutating func markSettled(identity: WindowIdentity, sessionID: UUID) {
-        guard let entry = entries[identity.journalKey], entry.sessionID == sessionID else { return }
+    /// `.written`/`.failed`；不把它落到 state 上，`prune` 的 `requiresRestore` 判据就会让这条
+    /// 永远清不掉——真机 0.1.51–0.1.55 那 8 条就是这样累积了六周（创建时间 2026-10-23/24）。
+    ///
+    /// 这里**不校验 sessionID**：启动恢复处理的是历史会话留下的条目，那些条目各自带着
+    /// 六周前自己的 sessionID，用"当前会话"去比对永远对不上。
+    public mutating func markSettled(identity: WindowIdentity) {
+        guard let entry = entries[identity.journalKey] else { return }
         guard entry.state.requiresRestore else { return }
         entries[identity.journalKey] = entry.markingRestored()
+    }
+
+    /// 清掉指定身份，不看会话归属。只给"已确认收口"的名单用（启动恢复的结算路径）。
+    public mutating func pruneSettled(identities: [WindowIdentity]) {
+        for identity in identities {
+            guard let entry = entries[identity.journalKey] else { continue }
+            guard !entry.state.requiresRestore else { continue }
+            entries.removeValue(forKey: identity.journalKey)
+        }
     }
 
     /// 会话内仍待恢复的身份，供退出兜底与诊断使用。

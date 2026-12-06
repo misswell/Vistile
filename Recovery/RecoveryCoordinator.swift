@@ -292,17 +292,14 @@ final class RecoveryCoordinator {
         // 已结算的条目必须从日志里销掉。只记结论不清理，同一批历史事务会在每次启动时
         // 重新出现、重复一条永远处理不掉的失败（真机 0.1.51–0.1.54 累积 8 条，
         // 报告里始终显示「未结束事务 8 条」）。
-        // 结算发生在恢复路径里，但日志里的 state 还是 .written；先把"不必再恢复"落到 state 上，
-        // 再按既有语义清理。少了这一步，进程已退出的那批条目每次启动都重演一遍
-        // （真机 0.1.51–0.1.54 累积了 8 条，报告里始终显示「未结束事务 8 条」）。
-        let settled = results.filter { $0.outcome.isSettled }
-        if !settled.isEmpty {
-            let sessionID = store.currentSessionID
-            _ = await store.markSettled(identities: settled.map(\.identity), sessionID: sessionID)
-            let identities = store.settledIdentities(sessionID: sessionID)
-            if !identities.isEmpty {
-                _ = await store.clearSettled(sessionID: sessionID, settledIdentities: identities)
-            }
+        // 结算发生在恢复路径里，但日志里的 state 还是 .written/.failed；必须先把"不必再恢复"
+        // 落到 state 上再清，否则 requiresRestore 判据永远放不过它们。
+        // 这里刻意不看会话归属：启动恢复处理的是历史会话留下的条目，它们各自带着几周前
+        // 自己的 sessionID（真机实测那 8 条创建于 2026-10-23/24），用当前会话比对永远清不掉。
+        let settledIdentities = results.filter { $0.outcome.isSettled }.map(\.identity)
+        if !settledIdentities.isEmpty {
+            _ = await store.markSettled(identities: settledIdentities)
+            _ = await store.pruneSettled(identities: settledIdentities)
         }
 
         return results
