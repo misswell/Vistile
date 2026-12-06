@@ -9,6 +9,8 @@
 - `workbenchFocusUnavailable` 不再无条件整场退出：读不到不是用户离开，只有未了替补义务才收口。
   `workbenchFocusUnavailable` no longer tears the session down unconditionally: unreadable is not "the user left"; only an unresolved replacement obligation concludes.
 
+发布字节：`Vistile_v0.1.51_macos_arm64.dmg` 2,831,537 字节，`sha256 e659a7974da5ce1f5bcbf6485e00943c043fd9a4400762f14d841d3637e7d0ad`（与 `gh release view` 的 digest 逐字节相同）；包内 `Info.plist` = `0.1.51 / 65`，二进制 `sha256 b7cff573fedf773552f1ec392cb0bf24a4a3d461800e1bc9231986846595c193`，`lipo -archs` = `arm64`，`codesign --verify --deep --strict` 通过，`Authority=Developer ID Application: Guofeng Liu` → Apple Root CA，`flags=0x10000(runtime)`，`xcrun stapler validate` = `The validate action worked!`。Release run [47661716783](https://github.com/misswell/Vistile/actions/runs/47661716783)，CI run [47661706893](https://github.com/misswell/Vistile/actions/runs/47661706893)。
+
 ## 0.1.50 (64) — 2026-12-05
 
 - AX 执行器按进程分道（道内串行、道间并发，进程道上限 4；写入与恢复走独立共享道），目录刷新跨进程扇出读取；消息超时分级（发现 0.5s / 交互 1.0s）且写路径重绑元素超时。
