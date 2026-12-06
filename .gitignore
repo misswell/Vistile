@@ -15,3 +15,4 @@ docs/_work/
 *.log
 release/
 build-signed/
+build-release/

@@ -99,15 +99,19 @@ final class RecoveryCoordinator {
             return item(entry, .notAttempted(permissionsMissingReason), name)
         }
         let isConfirmedGone = catalog.isConfirmedGone(entry.identity)
+        let sameInstance = processIdentity.isSameInstance(
+            processID: entry.identity.processID,
+            startIdentity: entry.identity.processStartIdentity)
         guard let record = catalog.record(for: entry.identity) else {
             // 目录确认销毁与"还没来得及记录"是两件事：前者可以直接结算，后者必须保留事务（方案 §6.4、§8.3）。
-            return item(entry, isConfirmedGone ? .windowGone
-                                               : .notAttempted("目录中还没有该窗口的记录，无法确认它是否仍存在"), name)
+            // 但"进程已经换了/退出了"是第三种、也是可以结算的事实：那条窗口不可能再被恢复，
+            // 留着它只会让每次启动都重复一条永远处理不掉的失败（真机 0.1.51–0.1.54 累积了 8 条）。
+            if isConfirmedGone { return item(entry, .windowGone, name) }
+            if !sameInstance { return item(entry, .windowGone, name) }
+            return item(entry, .notAttempted("目录中还没有该窗口的记录，无法确认它是否仍存在"), name)
         }
         let liveness = WindowLiveness(record: record,
-                                      processIsSameInstance: processIdentity.isSameInstance(
-                                        processID: entry.identity.processID,
-                                        startIdentity: entry.identity.processStartIdentity),
+                                      processIsSameInstance: sameInstance,
                                       isConfirmedGone: isConfirmedGone)
 
         // 句柄取不到先复核目录（带截止时间反复复核）：窗口刚被移动时两侧 frame 可能没对齐，
@@ -260,6 +264,12 @@ final class RecoveryCoordinator {
         // 先建立一次目录，才能判断进程是否重启、窗口是否仍存活。
         // 这里等的是"这一轮查询真正结束"，不是固定睡眠：慢机器上 250ms 并不足以拿到 AX 句柄。
         await catalog.refreshAndWait(reason: .shortcut)
+
+        // 启动恢复跑在 coordinator.start() 之前，调度器相位还是 .closed——准入判据对 .closed
+        // 一律拒绝，所以这里必须显式取得"会话恢复"许可，否则一条事务都写不进去
+        // （真机 0.1.51 报告里 8 条全部回「会话或预算已失效」）。
+        let previousPhase = scheduler.beginLaunchRestoration()
+        defer { scheduler.endLaunchRestoration(restoring: previousPhase) }
 
         let transitionToken = token ?? TransitionToken(generation: 0)
         var results: [RestoreItemResult] = []

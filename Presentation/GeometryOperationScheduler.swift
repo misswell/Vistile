@@ -208,6 +208,29 @@ final class GeometryOperationScheduler {
         drainFences()
     }
 
+    /// 启动恢复专用：把相位临时切到 `.restoring`，让 `sessionRestore` 类授权拿到准入。
+    ///
+    /// 启动恢复发生在 `AppCoordinator.start()` 之前，那时调度器相位是 `.closed`，
+    /// 而准入判据对 `.closed` 一律拒绝——真机报告里 8 条未结束事务全部回
+    /// 「会话或预算已失效，本次未开始恢复写入」就是这条路径从来没通。
+    /// 这里只放宽非普通授权，普通写入（过渡、交换）仍然进不来。
+    /// 返回原来的相位，调用方负责在收尾时还原，避免把 `.closed` 永久改成 `.restoring`。
+    @discardableResult
+    func beginLaunchRestoration() -> GeometrySessionPhase {
+        let previous = phase
+        guard previous == .closed || previous == .restoring else { return previous }
+        phase = .restoring
+        drainFences()
+        return previous
+    }
+
+    /// 启动恢复收尾：相位还原到 `beginLaunchRestoration()` 之前的值。
+    func endLaunchRestoration(restoring previous: GeometrySessionPhase) {
+        guard phase == .restoring, previous != .restoring else { return }
+        phase = previous
+        drainFences()
+    }
+
     /// 相位推进：关闭与恢复阶段只放行非普通授权（补偿、会话恢复）。
     /// 这里不动代次——代次只由状态机经 `adopt` 推进，否则调度器与状态机各数一次，
     /// 真实写入会永远拿不到准入（方案 §5.1、§15）。

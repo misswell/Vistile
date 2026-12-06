@@ -1,5 +1,14 @@
 # Vistile
 
+## 0.1.54 (68) — 2026-12-06
+
+- 启动恢复从未写入过：它在 `coordinator.start()` 之前跑，调度器相位是 `.closed`，准入一律拒绝。现由恢复路径显式取得会话恢复许可并在收尾还原相位。
+  Launch restoration never wrote anything: it ran before `coordinator.start()` while the scheduler phase was `.closed`, which rejects admission outright. The restore path now takes an explicit restoration permit and restores the phase afterwards.
+- 补偿写入不再抹掉第一次已发生的改变（真机：写前 46,106 → 读回 58,246 却被判「写前写后一致」并回滚，工作台因此进不去）。
+  Compensation no longer erases what the first write already changed (a real run moved 46,106 → 58,246 yet was reported as "unchanged by write" and rolled back, blocking workbench entry).
+- 进程已退出的历史事务直接结算，不再每次启动重复一条永远处理不掉的失败。
+  Transactions whose process exited now settle instead of repeating an unresolvable failure on every launch.
+
 ## 0.1.52 (66) — 2026-12-06
 
 - 主区停靠默认改为「充满主区」：可调窗口精确铺满主区，工作台里不再四周留空边（真机 1213×724 主区里窗口保留 1264×818 居中）。

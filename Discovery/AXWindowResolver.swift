@@ -513,6 +513,27 @@ final class AXWindowResolver: @unchecked Sendable {
         if let first = first.readBackMS {
             compensated.readBackMS = (compensated.readBackMS ?? 0) + first
         }
+        // 补偿不得抹掉第一次已发生的改变。实机反例（0.1.53 探针，DeepSeek Harness）：
+        // 第一次把位置从 46,106 挪到 58,246、尺寸被应用拒绝（constrained）；补偿再写一次，
+        // 此时 before 已是 58,246，写后一致 ⇒ unchangedByWrite，整笔判"目标未被接受"并回滚。
+        // 但那个读回本来就落在主区内，本该提交。补偿只在"确实改善了落点"时才覆盖结论。
+        return Self.preferredReport(first: first, compensated: compensated)
+    }
+
+    /// 两次写入的结论合并：补偿真正改善了落点时采用补偿结果，否则保留第一次的事实。
+    /// 判定只看"离目标更近"，不看成败字面——失败字面会把一次已经到位的写入说成没发生过。
+    static func preferredReport(first: GeometryWriteReport,
+                                compensated: GeometryWriteReport) -> GeometryWriteReport {
+        guard let firstRead = first.readBack, let secondRead = compensated.readBack else {
+            // 补偿读不回：第一次的读回才是唯一证据。
+            return first.readBack != nil ? first : compensated
+        }
+        if case .exact = compensated.outcome { return compensated }
+        let firstDeviation = deviation(first.target, firstRead)
+        let secondDeviation = deviation(compensated.target, secondRead)
+        // 严格更近才换：两次落点相同时，第一次的结论才带着"窗口确实变过"这件事，
+        // 换成补偿的 unchangedByWrite 会把已发生的改变说成没发生。
+        guard secondDeviation < firstDeviation else { return first }
         return compensated
     }
 

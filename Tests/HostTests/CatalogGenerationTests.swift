@@ -123,3 +123,167 @@ final class DockingSettingsTests: XCTestCase {
         XCTAssertFalse(second.dockingMigratedFromRespectful)
     }
 }
+
+/// 启动恢复必须真的能写入：它跑在 `coordinator.start()` 之前，那时调度器相位是 `.closed`。
+/// 真机证据（0.1.51 报告）：8 条未结束事务全部回「会话或预算已失效，本次未开始恢复写入」，
+/// 一条都没写过。这条用例在生产同构的相位下断言"真的写回去了"。
+@MainActor
+final class LaunchRestoreTests: XCTestCase {
+    func testLaunchRestoreWritesThroughClosedSchedulerPhase() async throws {
+        let permissions = FakePermissions()
+        let source = FakeCatalogSource()
+        source.addWindows([0])
+        let catalog = WindowCatalog(permissions: permissions,
+                                    axSource: source,
+                                    contentSource: source,
+                                    displaySource: FakeDisplaySource(displays: [HostFixtures.display]))
+        let identity = HostFixtures.identity(0)
+        let original = FakeCatalogSource.frame(for: 0)
+        let moved = original.offsetBy(dx: 120, dy: 80)
+        let element = try XCTUnwrap(source.element(for: identity))
+
+        let writer = FakeGeometryWriter()
+        writer.setInitialFrame(moved, for: element)
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("launch-restore-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = WindowJournalStore(fileName: "session-journal.json",
+                                       sessionID: UUID(),
+                                       baseDirectory: directory)
+        let entry = WindowTransaction(sessionID: store.currentSessionID,
+                                      identity: identity,
+                                      bundleID: "com.test.app\(identity.windowID)",
+                                      originalFrame: original,
+                                      originalDisplayID: HostFixtures.display.id)
+            .markingPlanned(frame: moved, displayID: HostFixtures.display.id)
+            .markingWritten(readBack: moved, displayID: HostFixtures.display.id)
+        let persisted = await store.apply(entry)
+        XCTAssertTrue(persisted.isPersisted)
+
+        // 生产同构：调度器刚建好，谁都没开过会话，相位是 .closed。
+        let scheduler = GeometryOperationScheduler()
+        XCTAssertEqual(scheduler.phase, .closed, "前置事实：启动恢复时相位是 .closed")
+
+        let defaultsName = "launch-restore-\(UUID().uuidString)"
+        let settings = SettingsModel(defaults: UserDefaults(suiteName: defaultsName)!)
+        let recovery = RecoveryCoordinator(store: store,
+                                           writer: writer,
+                                           catalog: catalog,
+                                           settings: settings,
+                                           permissions: permissions,
+                                           processIdentity: FakeProcessIdentity(),
+                                           scheduler: scheduler)
+        let results = await recovery.restoreOnLaunch()
+
+        let restored = try XCTUnwrap(results.first)
+        XCTAssertEqual(restored.outcome, .restored,
+                       "启动恢复必须真的写回原 frame，不能回「会话或预算已失效」：\(restored.outcome)")
+        let landed = await writer.currentFrame(of: element)
+        XCTAssertEqual(landed, original, "窗口必须真的回到原位置")
+        XCTAssertEqual(scheduler.phase, .closed, "恢复结束后相位要还原，不能把 .closed 永久改成 .restoring")
+        try? FileManager.default.removeItem(at: directory)
+        UserDefaults(suiteName: defaultsName)?.removePersistentDomain(forName: defaultsName)
+    }
+}
+
+/// 补偿写入不得抹掉第一次已发生的改变。
+/// 真机反例（0.1.53 探针 · DeepSeek Harness）：
+/// 第一次把位置 46,106 → 58,246、尺寸被应用拒绝（constrained）；补偿再写一次时 before 已是 58,246，
+/// 写后一致 ⇒ unchangedByWrite，整笔被判「目标未被接受」并回滚，而那个读回本来就落在主区内。
+@MainActor
+final class GeometryCompensationReportTests: XCTestCase {
+    private func report(target: CGRect, before: CGRect, readBack: CGRect?,
+                        outcome: GeometryOutcome) -> GeometryWriteReport {
+        GeometryWriteReport(target: target, frameBeforeWrite: before,
+                            sizeWriteError: 0, positionWriteError: 0,
+                            readBack: readBack, outcome: outcome)
+    }
+
+    func testCompensationDoesNotEraseFirstWriteThatAlreadyMovedTheWindow() {
+        let target = CGRect(x: 58, y: 152, width: 1_264, height: 818)
+        let moved = CGRect(x: 58, y: 246, width: 1_213, height: 724)
+        let first = report(target: target,
+                           before: CGRect(x: 46, y: 106, width: 1_213, height: 724),
+                           readBack: moved, outcome: .constrained(readBack: moved))
+        let compensated = report(target: target, before: moved, readBack: moved,
+                                 outcome: .rejected(.unchangedByWrite(previous: moved)))
+
+        let merged = AXWindowResolver.preferredReport(first: first, compensated: compensated)
+        XCTAssertEqual(merged.outcome, .constrained(readBack: moved),
+                       "第一次已经移动过窗口，补偿的 unchangedByWrite 不能覆盖它")
+        XCTAssertEqual(merged.readBack, moved)
+    }
+
+    func testCompensationWinsWhenItLandsCloserToTarget() {
+        let target = CGRect(x: 58, y: 152, width: 1_264, height: 818)
+        let partial = CGRect(x: 58, y: 300, width: 1_213, height: 724)
+        let exact = target
+        let first = report(target: target, before: CGRect(x: 0, y: 0, width: 100, height: 100),
+                           readBack: partial, outcome: .constrained(readBack: partial))
+        let compensated = report(target: target, before: partial, readBack: exact,
+                                 outcome: .exact(readBack: exact))
+
+        let merged = AXWindowResolver.preferredReport(first: first, compensated: compensated)
+        XCTAssertEqual(merged.outcome, .exact(readBack: exact), "补偿真正到位时必须采用补偿结果")
+    }
+
+    func testFirstReportSurvivesWhenCompensationReadsNothing() {
+        let target = CGRect(x: 58, y: 152, width: 1_264, height: 818)
+        let moved = CGRect(x: 58, y: 246, width: 1_213, height: 724)
+        let first = report(target: target, before: CGRect(x: 46, y: 106, width: 1_213, height: 724),
+                           readBack: moved, outcome: .constrained(readBack: moved))
+        let compensated = report(target: target, before: moved, readBack: nil, outcome: .unreadable)
+
+        let merged = AXWindowResolver.preferredReport(first: first, compensated: compensated)
+        XCTAssertEqual(merged.readBack, moved, "补偿读不回时，第一次的读回是唯一证据")
+    }
+
+    /// 进程已经退出的历史事务必须被结算，否则每次启动都重复一条永远处理不掉的失败。
+    /// 真机证据：0.1.51–0.1.54 的 journal 里累积了 8 条，全部卡在
+    /// 「目录中还没有该窗口的记录，无法确认它是否仍存在」。
+    func testTransactionForExitedProcessIsSettledNotDeferred() async throws {
+        let permissions = FakePermissions()
+        let source = FakeCatalogSource()   // 目录里没有这个窗口：进程早已退出
+        let catalog = WindowCatalog(permissions: permissions,
+                                    axSource: source,
+                                    contentSource: source,
+                                    displaySource: FakeDisplaySource(displays: [HostFixtures.display]))
+        let identity = HostFixtures.identity(0)
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("exited-restore-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = WindowJournalStore(fileName: "session-journal.json",
+                                       sessionID: UUID(),
+                                       baseDirectory: directory)
+        let entry = WindowTransaction(sessionID: store.currentSessionID,
+                                      identity: identity,
+                                      bundleID: "com.test.app\(identity.windowID)",
+                                      originalFrame: FakeCatalogSource.frame(for: 0),
+                                      originalDisplayID: HostFixtures.display.id)
+            .markingPlanned(frame: FakeCatalogSource.frame(for: 0).offsetBy(dx: 50, dy: 50),
+                            displayID: HostFixtures.display.id)
+            .markingWritten(readBack: FakeCatalogSource.frame(for: 0).offsetBy(dx: 50, dy: 50),
+                            displayID: HostFixtures.display.id)
+        _ = await store.apply(entry)
+
+        // 进程身份变了：这条事务对应的进程已经不在了。
+        let identities = FakeProcessIdentity()
+        identities.markProcessRestarted(processID: identity.processID)
+        let defaultsName = "exited-restore-\(UUID().uuidString)"
+        let settings = SettingsModel(defaults: UserDefaults(suiteName: defaultsName)!)
+        let recovery = RecoveryCoordinator(store: store,
+                                           writer: FakeGeometryWriter(),
+                                           catalog: catalog,
+                                           settings: settings,
+                                           permissions: permissions,
+                                           processIdentity: identities,
+                                           scheduler: GeometryOperationScheduler())
+        let results = await recovery.restoreOnLaunch()
+        let restored = try XCTUnwrap(results.first)
+        XCTAssertEqual(restored.outcome, .windowGone,
+                       "进程已退出的事务必须结算成 windowGone，不能一直 defer：\(restored.outcome)")
+        try? FileManager.default.removeItem(at: directory)
+        UserDefaults(suiteName: defaultsName)?.removePersistentDomain(forName: defaultsName)
+    }
+}
