@@ -1,5 +1,12 @@
 # Vistile
 
+## 0.1.58 (72) — 2026-12-11
+
+- 在副屏以接近满屏的 Chrome 窗口进入工作台时，0.1.57 可读回旧尺寸或尚未到位的位置，并因越出主区而回滚。现在缩小时先等待尺寸读回，位置写入后在有限预算内继续读到目标，最终仍须通过主区边界验证。
+  On a secondary display, entering Workbench with a nearly maximized Chrome window could roll back on old dimensions or an intermediate position. A bounded read-back window now covers the resize and subsequent move, with the final frame still subject to the main-area bounds check.
+- 回归入口为 `AXExecutorTests`（旧值、中间帧、无有效目标及撤销）和 `WorkbenchEntryTests`（直入失败显示可操作的总览）。实机复测应覆盖第二屏接近满屏的 Chrome、快捷键和菜单直入，以及退出时恢复原尺寸和位置。
+  Regression entry points are `AXExecutorTests` (stale/intermediate frames, non-convergence and revocation) and `WorkbenchEntryTests` (visible, usable overview on direct-entry failure). Live acceptance covers nearly maximized Chrome on a secondary display, keyboard and menu entry, and restoration of the original frame on exit.
+
 ## 0.1.57 (71) — 2026-12-11
 
 - 同步热路径去平方化：窗口总览与工作台每轮只分组/建索引一次，不再为每个格子扫描全部窗口；hover 与键盘选中只刷新旧、新两个格子。

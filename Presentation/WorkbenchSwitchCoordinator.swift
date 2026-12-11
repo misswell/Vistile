@@ -193,7 +193,7 @@ final class WorkbenchSwitchCoordinator {
             metrics.measure("工作台:进入主区",
                             milliseconds: (CACurrentMediaTime() - started) * 1000,
                             context: final.message)
-            VistileLog.session.log(level: .info,
+            VistileLog.session.log(level: .default,
                                    "[过渡] 进入工作台 对象=\(plan.identity.journalKey, privacy: .public) 结论=\(final.message, privacy: .public)")
             guard activeContext == context else { return }
             if final.allowsContinue == false {
@@ -811,7 +811,9 @@ final class WorkbenchSwitchCoordinator {
             guard permit.isGranted, stillValid(context, token: context.transitionToken) else {
                 return PlacementResult(step: .rejected("操作已撤销，未做位置修正"), geometry: write.outcome)
             }
+            focus.beginProgrammaticWrite(identity)
             let fixed = await writer.applyPosition(corrected.origin, element: ax.element, permit: permit)
+            focus.endProgrammaticWrite(identity, frame: fixed.readBack ?? readBack)
             noteReadBack(fixed)
             guard let finalReadBack = fixed.readBack else {
                 if let refusal = await keepWriteFact(context: context, identity: identity, report: fixed,

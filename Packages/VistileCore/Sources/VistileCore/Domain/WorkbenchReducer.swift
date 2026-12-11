@@ -649,12 +649,13 @@ public enum WorkbenchReducer {
             // constrained 只说明"写入被接受并做了约束"，仍在主区才算合格（方案 §9.2）。
             guard result.allowsContinue, isMainAreaTrustworthy(state, readBack: result.readBackFrame),
                   state.records[target] != nil, let snapshot = state.workbench.snapshot else {
-                // 失败留在原总览：不提交 placement、不留下半套轨道（方案 §4.2.7）。
+                // 直入曾跳过显示总览，失败时也要有面板接住键盘和提示。
+                let displayID = state.workbench.snapshot?.displayID
                 state.workbench.snapshot = nil
                 state.mode = .overview
                 state.phase = .overview
                 state.keyboardFocus = .overview
-                return [.cancelWorkbenchTransition, .hideWorkbench, .setKeyboardFocus(.overview),
+                return [.cancelWorkbenchTransition, .hideWorkbench, .showOverview(displayID: displayID), .setKeyboardFocus(.overview),
                         .presentHint(.workbenchTransitionFailed(result.message))]
             }
             var placement = state.workbench.placement
@@ -1654,6 +1655,7 @@ public enum WorkbenchReducer {
             state.workbench.activeContext = nil
             state.workbench.runningOperation = nil
             if case let .enteringWorkbench(_, target) = kind {
+                let displayID = state.workbench.snapshot?.displayID
                 state.workbench.snapshot = nil
                 state.phase = .overview
                 state.keyboardFocus = .overview
@@ -1661,7 +1663,7 @@ public enum WorkbenchReducer {
                 // 否则内存里会留下一条没有日志条目的"待恢复"，退出时误报"尺寸未能恢复"（方案 §6.4）。
                 state.transactions.removeValue(forKey: target)
                 syncTransitionActivity(&state)
-                return [.cancelWorkbenchTransition, .hideWorkbench, .setKeyboardFocus(.overview),
+                return [.cancelWorkbenchTransition, .hideWorkbench, .showOverview(displayID: displayID), .setKeyboardFocus(.overview),
                         .presentHint(.workbenchTransitionFailed("进入工作台超时，已留在总览"))]
             }
             if let main = state.workbench.placement.main, state.records[main] != nil {

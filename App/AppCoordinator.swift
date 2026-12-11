@@ -465,10 +465,8 @@ final class AppCoordinator {
             defer { if self.directEntryRevision == revision { self.directEntryTask = nil } }
             // 前台读窗在真机会被 AX 繁忙拖延（0.35s 消息超时实测不够）：用户主动触发的操作
             // 值得再等一次，而不是立刻宣告"找不到窗口"并静默返回（v0.1.46 的直入无效来源）。
-            var focused: AXWindowEntry?
-            for _ in 0..<2 {
-                if let entry = await self.focusReader.focusedWindow(pid: pid) { focused = entry; break }
-                try? await Task.sleep(nanoseconds: 250_000_000)
+            let focused = await AXReadBackRetry.read(attempts: 2, gap: 0.25) {
+                await self.focusReader.focusedWindow(pid: pid)
             }
             guard let focused, !focused.snapshot.isSheetLike else {
                 VistileLog.session.log(level: .default, "[直入] 前台窗口读不到或为 sheet（pid=\(pid, privacy: .public)，含一次重试）")
@@ -479,10 +477,9 @@ final class AppCoordinator {
             guard !Task.isCancelled, self.directEntryRevision == revision,
                   self.state.phase == .hidden, self.state.sessionEpoch == epoch else { return }
             await self.catalog.refreshAndWait(reason: .shortcut)
-            var current: AXWindowEntry?
-            for _ in 0..<2 {
-                if let entry = await self.focusReader.focusedWindow(pid: pid) { current = entry; break }
-                try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, self.directEntryRevision == revision else { return }
+            let current = await AXReadBackRetry.read(attempts: 2, gap: 0.25) {
+                await self.focusReader.focusedWindow(pid: pid)
             }
             guard !Task.isCancelled, self.directEntryRevision == revision,
                   self.state.phase == .hidden, self.state.sessionEpoch == epoch,

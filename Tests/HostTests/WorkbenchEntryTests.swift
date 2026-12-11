@@ -1140,6 +1140,27 @@ final class WorkbenchEntryTests: XCTestCase {
         XCTAssertNil(coordinator.lastHiddenStatus, "重试成功后不得留下失败提示")
     }
 
+    func testDirectEntryGeometryFailureShowsOverviewAndReportsReason() throws {
+        let coordinator = makeCoordinator()
+        let target = HostFixtures.identity(1)
+        let element = try XCTUnwrap(catalogSource.element(for: target))
+        writer.setExternalFocus(element, pid: target.processID)
+        writer.setScript(.rejects, for: element)
+        coordinator.frontmostProcessID = { target.processID }
+        coordinator.activateApplication = {}
+        statuses.removeAll()
+
+        coordinator.openCurrentWindowWorkbench()
+
+        waitUntil(timeout: 5) {
+            coordinator.controllers.values.contains(where: \.isVisible)
+                && self.statuses.contains { $0.contains("这次切换没有完成") }
+        }
+        XCTAssertEqual(coordinator.state.phase, .overview)
+        XCTAssertEqual(coordinator.state.keyboardFocus, .overview)
+        XCTAssertNil(coordinator.state.workbench.placement.main)
+    }
+
     func testUnresolvableCurrentWindowDoesNotMoveAnotherWindow() {
         let coordinator = makeCoordinator()
         coordinator.frontmostProcessID = { 987_654 }

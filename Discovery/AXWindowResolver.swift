@@ -352,16 +352,21 @@ enum AXElementValues {
 enum AXReadBackRetry {
     static func read<T>(attempts: Int,
                         gap: TimeInterval,
+                        accepts: (T) -> Bool = { _ in true },
+                        canRetry: () -> Bool = { true },
                         read: () async -> T?) async -> T? {
         guard attempts > 0 else { return nil }
+        var latest: T?
         for attempt in 0..<attempts {
-            if let value = await read() { return value }
-            if attempt < attempts - 1 {
-                let nanoseconds = UInt64(max(0, gap) * 1_000_000_000)
-                try? await Task.sleep(nanoseconds: nanoseconds)
+            if let value = await read() {
+                latest = value
+                if accepts(value) { return value }
             }
+            guard attempt < attempts - 1, canRetry(), !Task.isCancelled else { break }
+            do { try await Task.sleep(for: .seconds(gap)) } catch { break }
+            guard canRetry() else { break }
         }
-        return nil
+        return latest
     }
 }
 
@@ -377,6 +382,7 @@ final class AXWindowResolver: @unchecked Sendable {
         case cancelledBeforeWrite
         case unreadable
         case cancelledAfterSize(before: CGRect, sizeError: Int)
+        case awaitingShrink(before: CGRect, sizeError: Int)
         case written(before: CGRect, sizeError: Int, positionError: Int)
     }
 
@@ -508,16 +514,22 @@ final class AXWindowResolver: @unchecked Sendable {
                                         readBackMS: first.readBackMS)
         }
         // 跨不同 scaling 的显示器常见"位置被接受但尺寸被应用重算"：补偿一次，最多一次。
-        var compensated = await writeOnce(clamped, element: element, permit: permit)
-        // 两段都真实读过 AX：读回耗时按整次调用累计，只留最后一段会把第一次的重试洗掉（方案 §20.2）。
-        if let first = first.readBackMS {
-            compensated.readBackMS = (compensated.readBackMS ?? 0) + first
+        let compensated = await writeOnce(clamped, element: element, permit: permit)
+        let elapsed = (first.readBackMS ?? 0) + (compensated.readBackMS ?? 0)
+        if compensated.isCancelled {
+            return Self.cancelledReport(target: clamped, before: before,
+                                        wroteSize: first.didWriteSize || compensated.didWriteSize,
+                                        wrotePosition: first.didWritePosition || compensated.didWritePosition,
+                                        readBack: compensated.readBack ?? first.readBack,
+                                        sizeError: first.sizeWriteError, readBackMS: elapsed)
         }
         // 补偿不得抹掉第一次已发生的改变。实机反例（0.1.53 探针，DeepSeek Harness）：
         // 第一次把位置从 46,106 挪到 58,246、尺寸被应用拒绝（constrained）；补偿再写一次，
         // 此时 before 已是 58,246，写后一致 ⇒ unchangedByWrite，整笔判"目标未被接受"并回滚。
         // 但那个读回本来就落在主区内，本该提交。补偿只在"确实改善了落点"时才覆盖结论。
-        return Self.preferredReport(first: first, compensated: compensated)
+        var preferred = Self.preferredReport(first: first, compensated: compensated)
+        preferred.readBackMS = elapsed
+        return preferred
     }
 
     /// 两次写入的结论合并：补偿真正改善了落点时采用补偿结果，否则保留第一次的事实。
@@ -580,13 +592,20 @@ final class AXWindowResolver: @unchecked Sendable {
                                        readBack: nil, outcome: .unreadable)
         case let .written(before, positionError):
             let readBackStarted = CACurrentMediaTime()
-            let readBack = await readBackFrame(element)
+            let readBack = await readBackFrame(element, permit: permit) { frame in
+                abs(frame.minX - targetOrigin.x) <= 1 && abs(frame.minY - targetOrigin.y) <= 1
+            }
+            let elapsed = (CACurrentMediaTime() - readBackStarted) * 1000
+            guard permit.isGranted else {
+                return Self.cancelledReport(target: target, before: before, wroteSize: false,
+                                            wrotePosition: true, readBack: readBack, readBackMS: elapsed)
+            }
             var report = Self.classify(target: target, before: before, sizeError: 0,
                                        positionError: positionError, readBack: readBack,
                                        tolerance: geometryTolerance)
             report.didWriteSize = false
             report.didWritePosition = true
-            report.readBackMS = (CACurrentMediaTime() - readBackStarted) * 1000
+            report.readBackMS = elapsed
             return report
         }
     }
@@ -599,10 +618,15 @@ final class AXWindowResolver: @unchecked Sendable {
             guard permit.isGranted else { return GeometryWritePreparation.cancelledBeforeWrite }
             guard let before = self.frame(of: element) else { return GeometryWritePreparation.unreadable }
 
-            // 尺寸与位置写入在一个不可抢占的job里，避免交互请求插入半组几何操作。
             let sizeError = self.writeSize(target.size, element: element)
             guard permit.isGranted else {
                 return GeometryWritePreparation.cancelledAfterSize(before: before, sizeError: sizeError)
+            }
+            // 缩小尚未生效时，应用可能按旧尺寸把位置限制在屏幕边缘。
+            // 其余写入仍在同一个 AX job 内完成。
+            if before.width > target.width + self.geometryTolerance ||
+                before.height > target.height + self.geometryTolerance {
+                return GeometryWritePreparation.awaitingShrink(before: before, sizeError: sizeError)
             }
             let positionError = self.writePosition(target.origin, element: element)
             return GeometryWritePreparation.written(before: before, sizeError: sizeError,
@@ -620,21 +644,58 @@ final class AXWindowResolver: @unchecked Sendable {
                                        readBack: nil, outcome: .unreadable)
         case let .cancelledAfterSize(before, sizeError):
             let readBackStarted = CACurrentMediaTime()
-            let readBack = await readBackFrame(element)
+            let readBack = await readBackFrame(element, permit: permit)
             return Self.cancelledReport(target: target, before: before, wroteSize: true,
                                         wrotePosition: false, readBack: readBack, sizeError: sizeError,
                                         readBackMS: (CACurrentMediaTime() - readBackStarted) * 1000)
-        case let .written(before, sizeError, positionError):
+        case let .awaitingShrink(before, sizeError):
             let readBackStarted = CACurrentMediaTime()
-            let readBack = await readBackFrame(element)
-            var report = Self.classify(target: target, before: before, sizeError: sizeError,
-                                       positionError: positionError, readBack: readBack,
-                                       tolerance: geometryTolerance)
-            report.didWriteSize = true
-            report.didWritePosition = true
-            report.readBackMS = (CACurrentMediaTime() - readBackStarted) * 1000
-            return report
+            let shrunk = await readBackFrame(element, permit: permit) { frame in
+                frame.width <= target.width + 1 && frame.height <= target.height + 1
+            }
+            let positionError: Int? = await executor.submit {
+                guard permit.isGranted else { return nil }
+                return self.writePosition(target.origin, element: element)
+            }
+            guard let positionError else {
+                return Self.cancelledReport(target: target, before: before, wroteSize: true,
+                                            wrotePosition: false, readBack: shrunk, sizeError: sizeError,
+                                            readBackMS: (CACurrentMediaTime() - readBackStarted) * 1000)
+            }
+            return await readAfterGeometryWrite(target, before: before, element: element, permit: permit,
+                                                sizeError: sizeError, positionError: positionError,
+                                                readBackStarted: readBackStarted)
+        case let .written(before, sizeError, positionError):
+            return await readAfterGeometryWrite(target, before: before, element: element, permit: permit,
+                                                sizeError: sizeError, positionError: positionError,
+                                                readBackStarted: CACurrentMediaTime())
         }
+    }
+
+    private func readAfterGeometryWrite(_ target: CGRect,
+                                        before: CGRect,
+                                        element: AXUIElement,
+                                        permit: GeometryWritePermit,
+                                        sizeError: Int,
+                                        positionError: Int,
+                                        readBackStarted: CFTimeInterval) async -> GeometryWriteReport {
+        let readBack = await readBackFrame(element, permit: permit) { frame in
+            Self.deviation(target, frame) <= 1 &&
+                abs(frame.maxX - target.maxX) <= 1 && abs(frame.maxY - target.maxY) <= 1
+        }
+        let elapsed = (CACurrentMediaTime() - readBackStarted) * 1000
+        guard permit.isGranted else {
+            return Self.cancelledReport(target: target, before: before, wroteSize: true,
+                                        wrotePosition: true, readBack: readBack, sizeError: sizeError,
+                                        readBackMS: elapsed)
+        }
+        var report = Self.classify(target: target, before: before, sizeError: sizeError,
+                                   positionError: positionError, readBack: readBack,
+                                   tolerance: geometryTolerance)
+        report.didWriteSize = true
+        report.didWritePosition = true
+        report.readBackMS = elapsed
+        return report
     }
 
     /// 取消后的回报：错误码记为"未执行"，但已写入侧与读回事实原样保留。
@@ -654,13 +715,11 @@ final class AXWindowResolver: @unchecked Sendable {
                             readBackMS: readBackMS)
     }
 
-    /// 写后读回给一个有界重试窗口：写入双侧回报成功（错误码 0）时，单次读失败不能当成终审。
-    /// run11 P0-17 第 62 轮：Chrome 写入错误码全 0、单次读回=nil 被按"不能宣称到位"拒绝并补偿回滚，
-    /// 而 32ms 后的恢复路径读到了 66,184——应用刚被改几何时 AX 会短暂忙。
-    /// 重试仍读不到才按 .unreadable 拒绝：读到才算数（方案 §6.1）。
-    private func readBackFrame(_ element: AXUIElement, attempts: Int = 3,
-                               gap: TimeInterval = 0.07) async -> CGRect? {
-        await AXReadBackRetry.read(attempts: attempts, gap: gap) {
+    /// AX 可能先读回旧尺寸或动画中的位置。到位即返回；等待后仍有偏差，则用最后的实读判定。
+    private func readBackFrame(_ element: AXUIElement, permit: GeometryWritePermit,
+                               accepts: (CGRect) -> Bool = { _ in true }) async -> CGRect? {
+        await AXReadBackRetry.read(attempts: 5, gap: 0.07, accepts: accepts,
+                                   canRetry: { permit.isGranted }) {
             await self.executor.submit {
                 self.bound(element)
                 return self.frame(of: element)

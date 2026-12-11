@@ -21,6 +21,48 @@ private final class AXExecutorEventRecorder: @unchecked Sendable {
 
 @MainActor
 final class AXExecutorTests: XCTestCase {
+    func testReadBackWaitsPastOldAndIntermediateFrames() async {
+        let target = CGRect(x: -1852, y: 58, width: 1609, height: 903)
+        let old = CGRect(x: -1852, y: -76, width: 1864, height: 1050)
+        let resizing = CGRect(x: -1852, y: 53, width: 1617, height: 908)
+        let moving = target.offsetBy(dx: 0, dy: -4)
+        var frames = [old, resizing, moving, target][...]
+
+        let readBack = await AXReadBackRetry.read(attempts: 5, gap: 0, accepts: { $0 == target }) {
+            frames.popFirst()
+        }
+
+        XCTAssertEqual(readBack, target)
+        XCTAssertTrue(frames.isEmpty)
+    }
+
+    func testReadBackReturnsLatestFrameWhenTargetNeverArrives() async {
+        let first = CGRect(x: 10, y: 30, width: 500, height: 300)
+        let latest = first.offsetBy(dx: 0, dy: 4)
+        var frames: ArraySlice<CGRect?> = [first, latest, nil][...]
+
+        let readBack = await AXReadBackRetry.read(attempts: 3, gap: 0, accepts: { _ in false }) {
+            frames.popFirst() ?? nil
+        }
+
+        XCTAssertEqual(readBack, latest)
+        XCTAssertTrue(frames.isEmpty)
+    }
+
+    func testReadBackStopsAfterPermitIsRevoked() async {
+        var allowed = true
+        var reads = 0
+        let readBack = await AXReadBackRetry.read(attempts: 5, gap: 0, accepts: { _ in false },
+                                                 canRetry: { allowed }) {
+            reads += 1
+            allowed = false
+            return reads
+        }
+
+        XCTAssertEqual(readBack, 1)
+        XCTAssertEqual(reads, 1)
+    }
+
     func testReadBackRetryDoesNotBlockOtherAXWork() async {
         let executor = AXExecutor()
         let firstReadStarted = expectation(description: "first read attempt started")
