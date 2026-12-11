@@ -1532,9 +1532,18 @@ final class AppCoordinator {
         mark("观察者")
 
         let total = state.records.count
+        // 每轮同步只分组一次；不要为每块屏都扫描完整窗口表并重复执行搜索匹配。
+        var recordsByDisplay: [UInt32: [WindowIdentity: WindowRecord]] = [:]
+        var shownByDisplay: [UInt32: Int] = [:]
+        recordsByDisplay.reserveCapacity(controllers.count)
+        shownByDisplay.reserveCapacity(controllers.count)
+        for record in state.records.values {
+            recordsByDisplay[record.displayID, default: [:]][record.identity] = record
+            if matchesSearch(record) { shownByDisplay[record.displayID, default: 0] += 1 }
+        }
         for (displayID, controller) in controllers {
             guard let layout = layouts[displayID] else { continue }
-            let records = records(on: displayID)
+            let records = recordsByDisplay[displayID] ?? [:]
             controller.updateLayout(layout,
                                     records: records,
                                     renderer: renderer,
@@ -1543,7 +1552,7 @@ final class AppCoordinator {
                                     showsTitles: settings.showsTitles,
                                     searchQuery: state.searchQuery)
             controller.setToolbar(total: total,
-                                  shown: records.values.filter { matchesSearch($0) }.count,
+                                  shown: shownByDisplay[displayID] ?? 0,
                                   query: state.searchQuery,
                                   hint: pendingHint)
             mark("面板内容")
@@ -1730,12 +1739,8 @@ final class AppCoordinator {
         }
     }
 
-    private func records(on displayID: UInt32) -> [WindowIdentity: WindowRecord] {
-        state.records.filter { $0.value.displayID == displayID }
-    }
-
     private func matchesSearch(_ record: WindowRecord) -> Bool {
-        record.matches(searchQuery: state.searchQuery)
+        state.searchQuery.isEmpty || record.matches(searchQuery: state.searchQuery)
     }
 
     /// 三路过渡事实合并后的唯一活动判据（方案 §13.2）：

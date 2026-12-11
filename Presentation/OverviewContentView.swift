@@ -40,12 +40,23 @@ final class OverviewContentView: NSView {
         let imageRect: CGRect
     }
     private var slotRects: [SlotGeometry] = []
+    /// 同步与输入共用同一份索引，避免每个格子都重新扫描窗口/几何数组。
+    private var slotGeometryBySlot: [SlotID: SlotGeometry] = [:]
+    private var slotGeometryByIdentity: [WindowIdentity: SlotGeometry] = [:]
     private(set) var lastRecords: [WindowIdentity: WindowRecord] = [:]
     private var selectedSlot: SlotID?
     private var hoveredSlot: SlotID?
     private var accentColor = NSColor.controlAccentColor
     private var showsTitles = true
     private var style: OverviewStyle = .standard
+    private var hasConfiguration = false
+    private struct ToolbarState: Equatable {
+        let total: Int
+        let shown: Int
+        let query: String
+        let hint: String?
+    }
+    private var toolbarState: ToolbarState?
     /// CG 全局坐标原点到视图左下的换算基准。
     private var originInCG = CGPoint.zero
     private var backingScaleFactor: CGFloat = 2
@@ -60,7 +71,7 @@ final class OverviewContentView: NSView {
     /// 某窗口当前所在格子的中心（视图坐标）：P0 探针用它造真实鼠标事件。
     /// 返回 nil 表示这个窗口此刻不在画面上，探针不许改用别的坐标蒙混。
     func cellCenter(for identity: WindowIdentity) -> CGPoint? {
-        slotRects.first { $0.identity == identity }.map { CGPoint(x: $0.cellRect.midX, y: $0.cellRect.midY) }
+        slotGeometryByIdentity[identity].map { CGPoint(x: $0.cellRect.midX, y: $0.cellRect.midY) }
     }
     /// 一个确定不落在任何格子里的视图坐标（P0 探针制造真实背景点击用）。
     func unoccupiedViewPoint() -> CGPoint? {
@@ -152,6 +163,9 @@ final class OverviewContentView: NSView {
     // MARK: - 配置
 
     func configure(style: OverviewStyle, showsTitles: Bool, accent: NSColor, cgOrigin: CGPoint, scale: CGFloat) {
+        guard !hasConfiguration || self.style != style || self.showsTitles != showsTitles
+                || accentColor != accent || originInCG != cgOrigin || backingScaleFactor != scale else { return }
+        hasConfiguration = true
         self.style = style
         self.showsTitles = showsTitles
         accentColor = accent
@@ -168,6 +182,9 @@ final class OverviewContentView: NSView {
 
     /// 工具条只承载三个事实：数量、当前搜索词、一次性提示。
     func updateToolbar(total: Int, shown: Int, query: String, hint: String?) {
+        let next = ToolbarState(total: total, shown: shown, query: query, hint: hint)
+        guard toolbarState != next else { return }
+        toolbarState = next
         titleLabel.string = "窗口总览 \(shown)/\(total)"
         queryLabel.string = query.isEmpty ? "" : "筛选：\(query)（⌫ 删除，Esc 清除）"
         hintLabel.string = hint ?? ""
@@ -200,20 +217,37 @@ final class OverviewContentView: NSView {
                 mailboxes: (WindowIdentity) -> FrameMailbox<MetalFrame>?) {
         let oldGeometry = slotRects
         lastRecords = records
+
+        // 每个窗口只做一次筛选并建立 slot 索引；原实现会对每个格子扫描全部窗口。
+        var recordsBySlot: [SlotID: WindowRecord] = [:]
+        recordsBySlot.reserveCapacity(records.count)
+        for record in records.values {
+            guard let slot = record.slot, matchesSearch(record), recordsBySlot[slot] == nil else { continue }
+            recordsBySlot[slot] = record
+        }
         slotRects = layout.cards.compactMap { card in
-            guard let identity = identityAt(card.slot, records: records) else { return nil }
+            guard let identity = recordsBySlot[card.slot]?.identity else { return nil }
             return SlotGeometry(slot: card.slot,
                                 identity: identity,
                                 cellRect: viewRect(card.cellRect),
                                 imageRect: viewRect(card.imageRect))
         }
+        slotGeometryBySlot.removeAll(keepingCapacity: true)
+        slotGeometryByIdentity.removeAll(keepingCapacity: true)
+        slotGeometryBySlot.reserveCapacity(slotRects.count)
+        slotGeometryByIdentity.reserveCapacity(slotRects.count)
+        for entry in slotRects {
+            if slotGeometryBySlot[entry.slot] == nil { slotGeometryBySlot[entry.slot] = entry }
+            if slotGeometryByIdentity[entry.identity] == nil { slotGeometryByIdentity[entry.identity] = entry }
+        }
         selectedSlot = selectedSlot.flatMap { layout.card(at: $0) != nil ? $0 : nil }
 
-        // 同步装饰层，避免每帧重画文字。
+        // 同步装饰层，避免每帧重画文字；slot 查询与几何构建共用上面的索引。
         let host = chromeHost
         var keep: Set<SlotID> = []
+        keep.reserveCapacity(slotRects.count)
         for card in layout.cards {
-            guard let entry = slotRects.first(where: { $0.slot == card.slot }) else { continue }
+            guard let entry = slotGeometryBySlot[card.slot] else { continue }
             keep.insert(card.slot)
             let chrome = chromeLayers[card.slot] ?? {
                 let created = CardChrome()
@@ -235,12 +269,8 @@ final class OverviewContentView: NSView {
         redraw(using: renderer, mailboxes: mailboxes, force: geometryChanged)
     }
 
-    private func identityAt(_ slot: SlotID, records: [WindowIdentity: WindowRecord]) -> WindowIdentity? {
-        records.values.first { $0.slot == slot && matchesSearch($0) }?.identity
-    }
-
     private func matchesSearch(_ record: WindowRecord) -> Bool {
-        record.matches(searchQuery: searchQuery)
+        searchQuery.isEmpty || record.matches(searchQuery: searchQuery)
     }
 
     private func applyChrome(_ chrome: CardChrome, entry: SlotGeometry, record: WindowRecord?) {
@@ -257,9 +287,10 @@ final class OverviewContentView: NSView {
     }
 
     /// Hover / 键盘选择变化要立刻改到装饰层外观，不能只置 needsDisplay 或等 reconcile（方案 §13.3）。
-    private func refreshChrome() {
-        for (slot, chrome) in chromeLayers {
-            guard let entry = slotRects.first(where: { $0.slot == slot }) else { continue }
+    /// 这些状态一次只影响旧、新两个格子，不要重写全部卡片的标题与图层属性。
+    private func refreshChrome(for slots: [SlotID]) {
+        for slot in slots {
+            guard let chrome = chromeLayers[slot], let entry = slotGeometryBySlot[slot] else { continue }
             applyChrome(chrome, entry: entry, record: lastRecords[entry.identity])
         }
     }
@@ -281,8 +312,9 @@ final class OverviewContentView: NSView {
     func redraw(using renderer: OverviewRenderer,
                mailboxes: (WindowIdentity) -> FrameMailbox<MetalFrame>?,
                force: Bool = false) {
-        let sources = slotRects.map { ($0.identity, mailboxes($0.identity)) }.compactMap { identity, mailbox in
-            mailbox.map { (identity, $0) }
+        let sources = slotRects.compactMap { entry -> (identity: WindowIdentity, mailbox: FrameMailbox<MetalFrame>)? in
+            guard let mailbox = mailboxes(entry.identity) else { return nil }
+            return (entry.identity, mailbox)
         }
         let changed = renderer.absorbFrames(from: sources)
         guard changed || force else { return }
@@ -291,6 +323,8 @@ final class OverviewContentView: NSView {
 
         var cards: [CardDraw] = []
         var placeholders: [(rect: CGRect, tint: SIMD4<Float>)] = []
+        cards.reserveCapacity(slotRects.count)
+        placeholders.reserveCapacity(slotRects.count)
         for entry in slotRects {
             // 等比例画面：格子均匀但比例不同时留白由底色填补，绝不裁切。
             placeholders.append((rect: entry.cellRect, tint: SIMD4<Float>(0.09, 0.09, 0.10, 1)))
@@ -373,7 +407,7 @@ final class OverviewContentView: NSView {
         gesture = PendingGesture(start: point,
                                  slot: hit?.slot,
                                  identity: hit?.identity,
-                                 cellRect: hit.flatMap { entry in slotRects.first { $0.slot == entry.slot }?.cellRect })
+                                 cellRect: hit.flatMap { slotGeometryBySlot[$0.slot]?.cellRect })
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -399,7 +433,7 @@ final class OverviewContentView: NSView {
             return
         }
         // 起点必须仍在同一格子里，否则这次按下落在已被重排的画面之上。
-        guard slotRects.first(where: { $0.slot == origin })?.cellRect == start.cellRect else { return }
+        guard slotGeometryBySlot[origin]?.cellRect == start.cellRect else { return }
         onAction?(.cardClicked(identity))
     }
 
@@ -412,18 +446,19 @@ final class OverviewContentView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
-        guard hoveredSlot != nil else { return }
+        guard let previous = hoveredSlot else { return }
         hoveredSlot = nil
-        refreshChrome()
+        refreshChrome(for: [previous])
     }
 
     private func updateHover(_ point: CGPoint) {
         let hit = slot(at: point)
         let next = hit?.slot
         guard next != hoveredSlot else { return }
+        let previous = hoveredSlot
         hoveredSlot = next
         // 装饰层外观要当场跟上，不能等下一次目录 reconcile（方案 §13.3）。
-        refreshChrome()
+        refreshChrome(for: [previous, next].compactMap { $0 })
     }
 
     private var trackingArea: NSTrackingArea?
@@ -486,21 +521,22 @@ final class OverviewContentView: NSView {
     }
 
     private func selectCurrent() {
-        guard let slot = selectedSlot, let entry = slotRects.first(where: { $0.slot == slot }) else { return }
+        guard let slot = selectedSlot, let entry = slotGeometryBySlot[slot] else { return }
         onAction?(.cardClicked(entry.identity))
     }
 
     func setSelected(_ slot: SlotID?) {
         guard slot != selectedSlot else { return }
+        let previous = selectedSlot
         selectedSlot = slot
-        refreshChrome()
+        refreshChrome(for: [previous, slot].compactMap { $0 })
     }
 
     /// 方向键按冻结网格里的实际邻接关系走，不按全局 SlotID 序号（方案 §13.2）：
     /// 稀疏编号与副屏格子不会因为序号跳跃而选错。空位与被筛掉的项本来就不在 slotRects 里。
     private func moveSelection(_ direction: DragDirection) {
         guard !slotRects.isEmpty else { return }
-        let from = selectedSlot.flatMap { slot in slotRects.first { $0.slot == slot } } ?? topLeadingEntry()
+        let from = selectedSlot.flatMap { slotGeometryBySlot[$0] } ?? topLeadingEntry()
         guard let fromEntry = from else { return }
         let unit: CGVector
         switch direction {

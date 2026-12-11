@@ -34,6 +34,7 @@ final class WorkbenchRailView: NSView {
     }
 
     private var slotRects: [SlotGeometry] = []
+    private var slotGeometryBySlot: [RailSlotID: SlotGeometry] = [:]
     private var chromeLayers: [RailSlotID: CardChrome] = [:]
     private var emptyLayers: [RailSlotID: EmptySlotChrome] = [:]
     private(set) var lastCards: [RailSlotID: WorkbenchCard] = [:]
@@ -46,6 +47,7 @@ final class WorkbenchRailView: NSView {
     private var accentColor = NSColor.controlAccentColor
     private var showsTitles = true
     private var chromeStyle = OverviewStyle.standard
+    private var hasConfiguration = false
     private var renderConfigurationDirty = true
     /// CG 全局坐标原点到视图左下的换算基准（视图左上角在 CG 里的坐标）。
     private var originInCG = CGPoint.zero
@@ -100,6 +102,9 @@ final class WorkbenchRailView: NSView {
                    chromeStyle: OverviewStyle,
                    showsTitles: Bool,
                    accent: NSColor) {
+        guard !hasConfiguration || originInCG != cgOrigin || backingScaleFactor != scale
+                || self.chromeStyle != chromeStyle || self.showsTitles != showsTitles || accentColor != accent else { return }
+        hasConfiguration = true
         if self.chromeStyle != chromeStyle || backingScaleFactor != scale {
             renderConfigurationDirty = true
         }
@@ -143,12 +148,17 @@ final class WorkbenchRailView: NSView {
             .compactMap { slot in
                 guard let cell = snapshot.rect(for: slot), let content = snapshot.contentRect(for: slot) else { return nil }
                 let card = bySlot[slot]
-                if let card, !card.record.matches(searchQuery: searchQuery) { return nil }
+                if let card, !searchQuery.isEmpty, !card.record.matches(searchQuery: searchQuery) { return nil }
                 return SlotGeometry(slot: slot,
                                     identity: card?.identity,
                                     cellRect: viewRect(cell),
                                     contentRect: viewRect(content))
             }
+        slotGeometryBySlot.removeAll(keepingCapacity: true)
+        slotGeometryBySlot.reserveCapacity(slotRects.count)
+        for entry in slotRects where slotGeometryBySlot[entry.slot] == nil {
+            slotGeometryBySlot[entry.slot] = entry
+        }
 
         // 装饰层只保留此刻可能被看见的 slot：滚动轨道可以很长，不为屏幕外的卡片建层。
         let emptySet = Set(emptySlots)
@@ -221,9 +231,9 @@ final class WorkbenchRailView: NSView {
 
     func chrome(for slot: RailSlotID) -> CardChrome? { chromeLayers[slot] }
 
-    private func refreshChrome() {
-        for (slot, chrome) in chromeLayers {
-            guard let entry = slotRects.first(where: { $0.slot == slot }) else { continue }
+    private func refreshChrome(for slots: [RailSlotID]) {
+        for slot in slots {
+            guard let chrome = chromeLayers[slot], let entry = slotGeometryBySlot[slot] else { continue }
             applyChrome(chrome, entry: entry, record: lastCards[slot]?.record)
         }
     }
@@ -315,7 +325,7 @@ final class WorkbenchRailView: NSView {
 
     /// 某个 slot 的视图本地中心：P0 探针用它造真实鼠标事件。返回 nil 表示此刻不在画面上。
     func cellCenter(for slot: RailSlotID) -> CGPoint? {
-        guard let entry = slotRects.first(where: { $0.slot == slot }) else { return nil }
+        guard let entry = slotGeometryBySlot[slot] else { return nil }
         guard entry.cellRect.intersects(bounds) else { return nil }
         return CGPoint(x: entry.cellRect.midX, y: entry.cellRect.midY)
     }
@@ -383,7 +393,7 @@ final class WorkbenchRailView: NSView {
         gesture = PendingGesture(start: point,
                                  slot: hit?.slot,
                                  identity: hit?.identity,
-                                 cellRect: hit.flatMap { card in slotRects.first { $0.slot == card.slot }?.cellRect })
+                                 cellRect: hit.flatMap { slotGeometryBySlot[$0.slot]?.cellRect })
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -406,7 +416,7 @@ final class WorkbenchRailView: NSView {
         }
         guard let slot = start.slot, let identity = start.identity else { return }
         // 起点必须仍在同一个格子里，否则这次按下落在已被重排的画面之上。
-        guard slotRects.first(where: { $0.slot == slot })?.cellRect == start.cellRect else { return }
+        guard slotGeometryBySlot[slot]?.cellRect == start.cellRect else { return }
         guard hitTestCard(at: point)?.slot == slot else { return }
         onAction?(.cardClicked(slot: slot, identity: identity))
     }
@@ -420,19 +430,20 @@ final class WorkbenchRailView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
-        guard hoveredSlot != nil else { return }
+        guard let previous = hoveredSlot else { return }
         hoveredSlot = nil
         toolTip = nil
-        refreshChrome()
+        refreshChrome(for: [previous])
     }
 
     private func updateHover(_ point: CGPoint) {
         let hit = hitTestCard(at: point)
         let next = hit?.slot
         guard next != hoveredSlot else { return }
+        let previous = hoveredSlot
         hoveredSlot = next
         toolTip = next.flatMap { lastCards[$0]?.record }.map { "\($0.applicationName) — \($0.title)" }
-        refreshChrome()
+        refreshChrome(for: [previous, next].compactMap { $0 })
     }
 
     private var trackingArea: NSTrackingArea?

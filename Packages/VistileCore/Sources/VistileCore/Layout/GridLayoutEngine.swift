@@ -168,10 +168,13 @@ public enum GridLayoutEngine {
                                 isReadable: true)
         }
 
+        // 小窗口数量保持原路径的低开销；大集合用宽高比前缀和避免每个候选都遍历全部窗口。
+        let previewProfile = count >= 32 ? PreviewAreaProfile(sourceSizes: sourceSizes) : nil
         var best: Candidate?
         for columns in 1...count {
             guard let candidate = evaluate(columns: columns,
                                            sourceSizes: sourceSizes,
+                                           previewProfile: previewProfile,
                                            usable: usable,
                                            style: style,
                                            weights: weights) else { continue }
@@ -225,6 +228,58 @@ public enum GridLayoutEngine {
                         weights: weights).isReadable
     }
 
+    /// 按源宽高比聚合预览面积。对给定格子，宽受限与高分受限的窗口以二分点分开：
+    /// area = cellWidth² × ΣwidthFactor + contentHeight² × ΣheightFactor。
+    /// internal 供核心测试逐样本对照原始公式，不作为包外 API。
+    struct PreviewAreaProfile {
+        private struct Entry {
+            let aspect: CGFloat
+            let widthFactor: CGFloat
+            let heightFactor: CGFloat
+        }
+
+        private let entries: [Entry]
+        private let prefixHeightFactors: [CGFloat]
+        private let suffixWidthFactors: [CGFloat]
+
+        init(sourceSizes: [CGSize]) {
+            entries = sourceSizes.map { size in
+                let width = max(size.width, 1)
+                let height = max(size.height, 1)
+                let area = size.width * size.height
+                return Entry(aspect: width / height,
+                             widthFactor: area / (width * width),
+                             heightFactor: area / (height * height))
+            }.sorted { $0.aspect < $1.aspect }
+
+            var prefix = Array(repeating: CGFloat.zero, count: entries.count + 1)
+            for index in entries.indices {
+                prefix[index + 1] = prefix[index] + entries[index].heightFactor
+            }
+            prefixHeightFactors = prefix
+
+            var suffix = Array(repeating: CGFloat.zero, count: entries.count + 1)
+            for index in entries.indices.reversed() {
+                suffix[index] = suffix[index + 1] + entries[index].widthFactor
+            }
+            suffixWidthFactors = suffix
+        }
+
+        func previewArea(cellWidth: CGFloat, contentHeight: CGFloat) -> CGFloat {
+            let cellAspect = cellWidth / contentHeight
+            var lower = 0
+            var upper = entries.count
+            while lower < upper {
+                let middle = lower + (upper - lower) / 2
+                if entries[middle].aspect < cellAspect { lower = middle + 1 }
+                else { upper = middle }
+            }
+            // lower 之前为高分受限，之后为宽受限；候选评分只需一次二分与两次前缀和读取。
+            return cellWidth * cellWidth * suffixWidthFactors[lower]
+                + contentHeight * contentHeight * prefixHeightFactors[lower]
+        }
+    }
+
     private struct Candidate {
         let columns: Int
         let rows: Int
@@ -251,6 +306,7 @@ public enum GridLayoutEngine {
 
     private static func evaluate(columns: Int,
                                  sourceSizes: [CGSize],
+                                 previewProfile: PreviewAreaProfile?,
                                  usable: CGRect,
                                  style: OverviewStyle,
                                  weights: LayoutWeights) -> Candidate? {
@@ -262,10 +318,16 @@ public enum GridLayoutEngine {
 
         let cellSize = CGSize(width: cellWidth, height: cellHeight)
         let contentHeight = cellHeight - style.titleHeight
-        var previewArea: CGFloat = 0
-        for size in sourceSizes {
-            let scale = min(cellWidth / max(size.width, 1), contentHeight / max(size.height, 1))
-            previewArea += (size.width * scale) * (size.height * scale)
+        let previewArea: CGFloat
+        if let previewProfile {
+            previewArea = previewProfile.previewArea(cellWidth: cellWidth, contentHeight: contentHeight)
+        } else {
+            var sum: CGFloat = 0
+            for size in sourceSizes {
+                let scale = min(cellWidth / max(size.width, 1), contentHeight / max(size.height, 1))
+                sum += (size.width * scale) * (size.height * scale)
+            }
+            previewArea = sum
         }
         let availableArea = usable.width * usable.height
         guard availableArea > 0 else { return nil }

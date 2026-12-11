@@ -156,6 +156,30 @@ struct GridLayoutEngineTests {
         #expect(zeroContainer.rect == .zero)
         #expect(zeroContainer.scale == 0)
     }
+
+    @Test("大集合聚合评分与逐窗口原始公式一致")
+    func previewProfileMatchesDirectFormula() {
+        let sizes = (0..<64).map { index -> CGSize in
+            if index == 0 { return CGSize(width: 0, height: 800) }
+            if index == 1 { return CGSize(width: 0.5, height: 0.25) }
+            return CGSize(width: CGFloat(320 + (index * 173) % 1_920),
+                          height: CGFloat(240 + (index * 97) % 1_080))
+        }
+        let profile = GridLayoutEngine.PreviewAreaProfile(sourceSizes: sizes)
+        for cellWidth in [80.0, 137.5, 320.0, 911.0] {
+            for contentHeight in [60.0, 113.5, 240.0, 630.0] {
+                let direct = sizes.reduce(into: CGFloat.zero) { result, size in
+                    let scale = min(CGFloat(cellWidth) / max(size.width, 1),
+                                    CGFloat(contentHeight) / max(size.height, 1))
+                    result += (size.width * scale) * (size.height * scale)
+                }
+                let aggregated = profile.previewArea(cellWidth: CGFloat(cellWidth),
+                                                     contentHeight: CGFloat(contentHeight))
+                #expect(abs(aggregated - direct) <= max(1, abs(direct)) * 0.000000001,
+                        "聚合面积 \(aggregated) 与原始公式 \(direct) 不一致")
+            }
+        }
+    }
 }
 
 @Suite("SlotRegistry")

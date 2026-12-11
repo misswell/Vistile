@@ -1,5 +1,14 @@
 # Vistile
 
+## 0.1.57 (71) — 2026-12-11
+
+- 同步热路径去平方化：窗口总览与工作台每轮只分组/建索引一次，不再为每个格子扫描全部窗口；hover 与键盘选中只刷新旧、新两个格子。
+  The sync hot path is no longer quadratic: overview and workbench build their groupings and indexes once per pass instead of scanning all windows per cell, and hover/selection refresh only the old and new cells.
+- 大窗口集合的布局评分改为按宽高比前缀和 + 一次二分，小集合保持原路径；新增测试逐样本对照原始公式。
+  Layout scoring for large window sets now uses aspect-ratio prefix sums plus a single binary search, while small sets keep the original path; a new test compares the aggregation against the direct formula sample by sample.
+- 回归：核心 Swift Testing 167 项 0 失败；宿主 374 项、1 项因真实前台键盘焦点限制跳过、0 失败。
+  Regression: 167 core Swift Testing tests, 0 failures; 374 host tests, 1 skipped due to the real frontmost-keyboard-focus limitation, 0 failures.
+
 ## 0.1.56 (70) — 2026-12-07
 
 - 六周前的遗留恢复事务清掉了：结算结论没落到 state 上（`prune` 的 `requiresRestore` 放不过），清理又按「当前会话」过滤（历史条目各自带旧 sessionID）。现在按身份清理，不看会话归属；实测启动前 8 条 → 启动后 0 条，探针「退出恢复」首次通过。
