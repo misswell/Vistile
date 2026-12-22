@@ -1,25 +1,23 @@
 import Foundation
 import CoreGraphics
 
-/// 主区停靠模式（可设置）：
-/// - `fill`（默认）充满主区：可调窗口精确占满主区，工作台里不留四周空边；
-/// - `respectful` 尊重原尺寸：放得下主区就原样居中、只写位置，放不下才充满。
-///
-/// 默认改为 `fill`（v0.1.52）：工作台的主区就是用户点开的那块地方，
-/// 让窗口保持桌面上的小尺寸居中，视觉上像"没进工作台"（真机截图四周空 45–95pt）。
+/// 固定主区保留后台窗口的位置和大小，结束会话时统一恢复。
+/// Fixed docking keeps inactive windows in place until session recovery.
 public enum MainAreaDocking: String, Hashable, Sendable, CaseIterable {
+    case fixed
     case respectful
     case fill
 
     public var displayName: String {
         switch self {
+        case .fixed: return "固定主区"
         case .respectful: return "尊重原尺寸"
-        case .fill: return "充满主区"
+        case .fill: return "每次还原"
         }
     }
 
     /// 设置界面的展示顺序：默认项排在最前，避免"看着像没生效"。
-    public static var presentationOrder: [MainAreaDocking] { [.fill, .respectful] }
+    public static var presentationOrder: [MainAreaDocking] { [.fixed, .respectful, .fill] }
 }
 
 /// 主区放置决策（方案 §9.1）。把"能不能进主区、以什么方式进"收敛成一次纯计算，
@@ -86,7 +84,7 @@ public enum MainPlacementPolicy {
             // 据此拒绝一个正常窗口比写入失败后补偿更糟（v0.1.41 曾因此让采样异常的
             // 窗口全部无法切换/置前，读回兜底才是判据）。
             switch docking {
-            case .fill:
+            case .fixed, .fill:
                 return .resizeAndMove(target: mainRect)
             case .respectful:
                 // 尊重真实尺寸（方案 §9.1 修订）：原尺寸放得下主区就只写位置、不动尺寸；

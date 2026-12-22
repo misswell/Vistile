@@ -322,6 +322,26 @@ final class TransitionSceneTests: XCTestCase {
 
     // MARK: - L 型内交换
 
+    func testFixedWorkbenchUsesStationaryMaskWithoutFlyingOutgoingWindow() throws {
+        let fixture = HostWorkbench.fixture(count: 4)
+        let to = HostFixtures.identity(1)
+        let slot = try XCTUnwrap(fixture.placement.slot(of: to))
+        let intent = HostPlanFacts.switchIntent(token: TransitionToken(generation: 21),
+                                                from: HostFixtures.identity(0), to: to,
+                                                source: .rail(slot: slot), placementRevision: 3,
+                                                targetDisplayID: displayID)
+        let plan = WorkbenchSwitchPlan(intent: intent, displayID: displayID,
+                                       mainTargetFrame: fixture.layout.mainRect,
+                                       restingTargetFrame: nil, restingSlot: slot,
+                                       snapshot: fixture.snapshot, presentation: fixture.presentation,
+                                       placement: HostPlanFacts.placement(target: fixture.layout.mainRect),
+                                       keepsPreviousFrame: true)
+        let scene = try XCTUnwrap(baseFactory(imageRects: [:]).swapping(plan))
+        XCTAssertTrue(scene.isStationarySwap)
+        XCTAssertEqual(scene.durationMS, 16)
+        XCTAssertTrue(scene.hiddenRailIdentities.isEmpty)
+    }
+
     func testSwappingSceneFliesBothPanelsWithDirectionalFlow() throws {
         let fixture = HostWorkbench.fixture(count: 4)
         let from = HostFixtures.identity(0)

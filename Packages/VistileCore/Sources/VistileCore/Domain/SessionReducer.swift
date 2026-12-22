@@ -211,6 +211,17 @@ public enum SessionReducer {
             var settled: [WindowIdentity] = []
             for item in items {
                 guard var transaction = state.transactions[item.identity] else { continue }
+                // 中文：未写入的交换计划已由执行器撤销。不能把它当成恢复失败重新落盘，
+                // 也不能清除该窗口在本次交换前已经承担的恢复义务。
+                // English: Never recreate a dropped unwritten plan or discard earlier session writes.
+                if item.outcome == .notAttempted(""),
+                   let intent = state.workbench.mainSwitch.intent, intent.token == token {
+                    if transaction.operationID == intent.operationContext.operationID,
+                       transaction.hasSpeculativeOriginal {
+                        state.transactions.removeValue(forKey: item.identity)
+                    }
+                    continue
+                }
                 if item.outcome.isSettled {
                     transaction = transaction.markingSettled(item.outcome)
                     state.transactions[item.identity] = transaction

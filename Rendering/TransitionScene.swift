@@ -415,7 +415,7 @@ struct TransitionSceneFactory {
         }
         let reduced = reduceMotion()
 
-        if level == .full, !reduced, let cell = sourceSlot {
+        if !plan.keepsPreviousFrame, level == .full, !reduced, let cell = sourceSlot {
             var cards: [TransitionScene.Card] = []
             // B：面板代表"那张卡片"，起点是整格（含标题条），画面容器从内容区起飞。
             let contentStart = intent.railSlot.flatMap { snapshot.contentRect(for: $0) } ?? cell
@@ -481,7 +481,7 @@ struct TransitionSceneFactory {
                                         panelFrom: plan.mainTargetFrame,
                                         panelTo: plan.mainTargetFrame)
         var flow: FlowSpec? = nil
-        if level == .light, !reduced, let cell = sourceSlot {
+        if !plan.keepsPreviousFrame, level == .light, !reduced, let cell = sourceSlot {
             var spec = FlowSpec.standard
             spec.axis = SIMD2<Float>(Float(plan.mainTargetFrame.midX - cell.midX),
                                      Float(plan.mainTargetFrame.midY - cell.midY))

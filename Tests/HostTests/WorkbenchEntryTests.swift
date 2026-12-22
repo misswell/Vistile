@@ -303,7 +303,37 @@ final class WorkbenchEntryTests: XCTestCase {
                       "写过的窗口必须留下待恢复事务，退出时才能还原")
     }
 
+    func testFixedWorkbenchReusesBothWindowsAndRestoresOriginalsOnExit() throws {
+        let coordinator = makeCoordinator()
+        coordinator.activateApplication = {}
+        coordinator.frontmostProcessID = { nil }
+        coordinator.toggleOverview()
+        try waitForVisibleOverview()
+        let a = HostFixtures.identity(0), b = HostFixtures.identity(1)
+        try overviewView().onAction?(.cardClicked(a))
+        waitUntil(timeout: 5) { coordinator.state.mode == .workbench && !coordinator.transitionActivity.isActive }
+        for target in [b, a, b, a] {
+            let slot = try XCTUnwrap(coordinator.state.workbench.slot(of: target))
+            coordinator.dispatch(.railCardSelected(slot: slot, identity: target))
+            waitUntil(timeout: 5) {
+                coordinator.state.workbench.placement.main == target && !coordinator.transitionActivity.isActive
+            }
+            XCTAssertEqual(coordinator.state.workbench.placement.main, target)
+            XCTAssertEqual(writer.totalWrites, 2)
+            XCTAssertTrue(coordinator.backdropIsOrderedBelowMain)
+        }
+        XCTAssertEqual(Set(store.unfinished.map(\.identity)), [a, b])
+        coordinator.hideNow()
+        waitUntil(timeout: 5) { coordinator.state.phase == .hidden }
+        XCTAssertEqual(coordinator.state.phase, .hidden)
+        XCTAssertTrue(store.unfinished.isEmpty)
+        let restored = writer.writtenFrames.suffix(2)
+        XCTAssertTrue(restored.contains(FakeCatalogSource.frame(for: 0)))
+        XCTAssertTrue(restored.contains(FakeCatalogSource.frame(for: 1)))
+    }
+
     func testManualSwitchInputToFirstWriteBaseline() throws {
+        settings.mainAreaDocking = .fill
         let coordinator = makeCoordinator()
         coordinator.activateApplication = {}
         coordinator.frontmostProcessID = { nil }
@@ -333,14 +363,23 @@ final class WorkbenchEntryTests: XCTestCase {
         XCTAssertEqual(samples.count, 6)
     }
 
-    /// 主区是真实窗口：继续给它开捕获流会让 macOS 在窗口左上角叠加“共享窗口”系统标识。
-    /// 落定后主窗口必须退出捕获，轨道副本保留最后一帧；卡片本身不能消失。
-    func testWorkbenchMainWindowStopsCapturingToAvoidSystemSharingBadge() throws {
-        let coordinator = makeCoordinator()
+    /// 工作台保留总览最后一帧，只有缺图的非主窗口允许单次截图。
+    /// Freeze overview frames and fill only missing non-main previews once.
+    func testWorkbenchStopsStreamsAndUsesStaticRailPreviews() throws {
+        let coordinator = makeCoordinator(singleFrame: { [weak self] identity, _ in
+            self?.singleFrameRequests.append(identity)
+            return .unavailable
+        })
         coordinator.activateApplication = {}
         coordinator.frontmostProcessID = { nil }
         coordinator.toggleOverview()
         try waitForVisibleOverview()
+        let cached = HostFixtures.identity(1)
+        let run = try XCTUnwrap(runs[cached])
+        run.frameForPublish = try HostFixtures.metalFrame(metal: metal)
+        run.emitFrame()
+        let mailbox = capture.mailbox(for: cached)
+        XCTAssertEqual(mailbox.publishedCount, 1)
         try overviewView().onAction?(.cardClicked(HostFixtures.identity(0)))
         waitUntil(timeout: 5) { coordinator.state.mode == .workbench && !coordinator.transitionActivity.isActive }
 
@@ -349,8 +388,29 @@ final class WorkbenchEntryTests: XCTestCase {
         XCTAssertTrue(plan.excluded.contains(main),
                       "主区窗口必须停止捕获，否则系统会在真实窗口上叠加共享标识")
         let presentation = try XCTUnwrap(coordinator.workbenchPresentation)
+        XCTAssertEqual(capture.activeStreamCount, 0)
+        XCTAssertEqual(capture.polledCount, 0)
+        let others = Set(presentation.cards.map(\.identity)).subtracting([main, cached])
+        waitUntil(timeout: 2) { self.singleFrameRequests.count >= others.count }
+        XCTAssertEqual(Set(singleFrameRequests), others)
+        XCTAssertEqual(singleFrameRequests.count, others.count)
         XCTAssertEqual(presentation.cards.count, 4, "主窗口的轨道副本仍要保留")
         XCTAssertTrue(presentation.card(for: main)?.isCurrent ?? false)
+
+        run.emitFrame()
+        XCTAssertEqual(mailbox.publishedCount, 1)
+        XCTAssertEqual(mailbox.pendingCount, 1)
+        let slot = try XCTUnwrap(coordinator.state.workbench.slot(of: cached))
+        coordinator.dispatch(.railCardSelected(slot: slot, identity: cached))
+        waitUntil(timeout: 5) { coordinator.state.workbench.placement.main == cached }
+        XCTAssertEqual(coordinator.state.workbench.placement.main, cached)
+        XCTAssertEqual(capture.activeStreamCount, 0)
+        XCTAssertEqual(capture.polledCount, 0)
+        XCTAssertEqual(singleFrameRequests.filter { others.contains($0) }.count, others.count)
+        coordinator.dispatch(.returnToOverviewRequested)
+        waitUntil(timeout: 5) { coordinator.state.mode == .overview && self.capture.activeStreamCount > 0 }
+        XCTAssertEqual(coordinator.state.mode, .overview)
+        XCTAssertGreaterThan(capture.activeStreamCount, 0)
     }
 
     func testRailSizePreferencesAreIndependentPerDisplayAndResetToDefault() {
@@ -368,6 +428,74 @@ final class WorkbenchEntryTests: XCTestCase {
         settings.saveWorkbenchRailSizes(for: "display-a", topHeight: .nan, sideWidth: -10)
         XCTAssertNil(settings.workbenchRailSizes(for: "display-a").topHeight)
         XCTAssertNil(settings.workbenchRailSizes(for: "display-a").sideWidth)
+    }
+
+    func testConfirmedClickBypassesEchoOnlyForMatchingWindow() throws {
+        let coordinator = makeCoordinator()
+        coordinator.activateApplication = {}
+        coordinator.frontmostProcessID = { nil }
+        coordinator.toggleOverview()
+        try waitForVisibleOverview()
+        let a = HostFixtures.identity(0), b = HostFixtures.identity(1)
+        try overviewView().onAction?(.cardClicked(a))
+        waitUntil(timeout: 5) { coordinator.state.mode == .workbench }
+        let writes = writer.focusCount + writer.raiseCount
+        writer.setExternalFocus(try XCTUnwrap(catalogSource.element(for: b)), pid: b.processID)
+        coordinator.frontmostProcessID = { b.processID }
+        coordinator.noteSelfActivation()
+        coordinator.confirmWorkbenchInput(pid: b.processID, windowID: a.windowID)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.16))
+        XCTAssertEqual(coordinator.state.workbench.placement.main, a)
+        XCTAssertNil(coordinator.state.workbench.mainSwitch.intent)
+        coordinator.noteSelfActivation()
+        coordinator.confirmWorkbenchInput(pid: b.processID, windowID: b.windowID)
+        waitUntil(timeout: 5) { coordinator.state.workbench.placement.main == b }
+        XCTAssertEqual(coordinator.state.workbench.placement.main, b)
+        XCTAssertEqual(writer.focusCount + writer.raiseCount, writes)
+    }
+
+    func testNewRailClickSupersedesSlowReadBeforeAnyWrite() throws {
+        let coordinator = makeCoordinator()
+        coordinator.activateApplication = {}
+        coordinator.frontmostProcessID = { nil }
+        coordinator.toggleOverview()
+        try waitForVisibleOverview()
+        let a = HostFixtures.identity(0), b = HostFixtures.identity(1), c = HostFixtures.identity(2)
+        try overviewView().onAction?(.cardClicked(a))
+        waitUntil(timeout: 5) { coordinator.state.mode == .workbench }
+        writer.gatesNextFrameRead = true
+        defer { writer.openReadGate() }
+        coordinator.dispatch(.railCardSelected(slot: try XCTUnwrap(coordinator.state.workbench.slot(of: b)), identity: b))
+        waitUntil(timeout: 2) { self.writer.blockedReadGate == .currentFrame }
+        XCTAssertEqual(writer.blockedReadGate, .currentFrame)
+        coordinator.dispatch(.railCardSelected(slot: try XCTUnwrap(coordinator.state.workbench.slot(of: c)), identity: c))
+        writer.openReadGate()
+        waitUntil(timeout: 5) { coordinator.state.workbench.placement.main == c }
+        XCTAssertEqual(coordinator.state.workbench.placement.main, c)
+        XCTAssertEqual(writer.totalWrites, 2)
+        XCTAssertEqual(Set(store.unfinished.map(\.identity)), [a, c])
+        XCTAssertNil(coordinator.state.workbench.recoveryRequired)
+    }
+
+    func testFixedWorkbenchReusesVerifiedConstrainedFit() throws {
+        let coordinator = makeCoordinator()
+        coordinator.activateApplication = {}
+        coordinator.frontmostProcessID = { nil }
+        coordinator.toggleOverview()
+        try waitForVisibleOverview()
+        let a = HostFixtures.identity(0), b = HostFixtures.identity(1)
+        let element = try XCTUnwrap(catalogSource.element(for: b))
+        writer.setScript(.constrainsInside, for: element)
+        try overviewView().onAction?(.cardClicked(a))
+        waitUntil(timeout: 5) { coordinator.state.mode == .workbench }
+        for target in [b, a, b] {
+            let slot = try XCTUnwrap(coordinator.state.workbench.slot(of: target))
+            coordinator.dispatch(.railCardSelected(slot: slot, identity: target))
+            waitUntil(timeout: 5) { coordinator.state.workbench.placement.main == target }
+            XCTAssertEqual(coordinator.state.workbench.placement.main, target)
+        }
+        XCTAssertEqual(writer.totalWrites, 2)
+        writer.setScript(.accepts, for: element)
     }
 
     func testExternalFocusFollowsLatestWindowThroughHostWithoutActivatingIt() throws {

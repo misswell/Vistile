@@ -66,6 +66,47 @@ final class WorkbenchFocusTests: XCTestCase {
         return try switchPlan(&state, effects)
     }
 
+    func testFixedSwitchPreservesOutgoingTransactionAndExitRestoresBoth() throws {
+        var (state, records) = try entered()
+        state.policy.mainAreaDocking = .fixed
+        let a = records[0].identity, b = records[1].identity
+        let original = try XCTUnwrap(state.transactions[a])
+        let plan = try select(&state, b)
+        XCTAssertTrue(plan.keepsPreviousFrame)
+        XCTAssertNil(plan.restingTargetFrame)
+        XCTAssertEqual(plan.intent.beforeOperation.writtenOrder, [b])
+        commit(&state, plan)
+        XCTAssertEqual(state.transactions[a], original)
+        XCTAssertEqual(state.workbench.placement.main, b)
+        let exit = Fixtures.dispatch(&state, .globalShortcut)
+        XCTAssertTrue(exit.contains { effect in
+            if case let .restoreAll(_, identities) = effect { return Set(identities) == [a, b] }
+            return false
+        })
+    }
+
+    func testFixedSwitchFailureKeepsUntouchedMainAndItsRestoreObligation() throws {
+        var (state, records) = try entered()
+        state.policy.mainAreaDocking = .fixed
+        let a = records[0].identity, b = records[1].identity
+        let original = try XCTUnwrap(state.transactions[a])
+        let plan = try select(&state, b)
+        let settled = Fixtures.dispatch(&state, .geometryRestoreSettled(token: plan.intent.token, items: [
+            Fixtures.restoreItem(a, .notAttempted("")), Fixtures.restoreItem(b, .notAttempted(""))
+        ]))
+        XCTAssertTrue(settled.isEmpty)
+        XCTAssertNil(state.transactions[b])
+        XCTAssertEqual(state.transactions[a], original)
+        _ = Fixtures.dispatch(&state, .mainSwitchFailed(token: plan.intent.token, reason: "refused",
+            compensation: .init(items: [
+                .init(identity: a, action: .notWritten, displayID: 1),
+                .init(identity: b, action: .notWritten, displayID: 1)
+            ], activatedMain: a)))
+        XCTAssertNil(state.workbench.recoveryRequired)
+        XCTAssertEqual(state.phase.controlledTarget, a)
+        XCTAssertEqual(state.transactions[a], original)
+    }
+
     private func catalog(_ state: inout SessionState, _ records: [WindowRecord]) throws -> [SessionEffect] {
         let request = try XCTUnwrap(Fixtures.discoverRequest(Fixtures.dispatch(&state, .reconcileTick)))
         return Fixtures.dispatch(&state, .catalogUpdated(request: request, records: records))
@@ -459,18 +500,25 @@ final class WorkbenchFocusTests: XCTestCase {
         XCTAssertEqual(state.workbench.placement.main, records[2].identity)
     }
 
-    func testExternalSwitchWithoutNewerIntentExitsAfterVerifiedCompensation() throws {
+    func testMissingAXHandleKeepsWorkbenchAndAllowsNextExternalSwitch() throws {
         var (state, records) = try entered()
         let effects = Fixtures.dispatch(&state, .externalWindowFocused(records[1].identity))
         let plan = try switchPlan(&state, effects)
-        let failed = Fixtures.dispatch(&state, .mainSwitchFailed(token: plan.intent.token, reason: "focus changed",
+        let failed = Fixtures.dispatch(&state, .mainSwitchFailed(token: plan.intent.token, reason: "拿不到 AX 句柄（身份未唯一确定）",
             compensation: .init(items: [
                 .init(identity: records[0].identity, action: .notWritten, displayID: 1),
                 .init(identity: records[1].identity, action: .notWritten, displayID: 1)
             ], activatedMain: nil)))
         XCTAssertNil(state.workbench.recoveryRequired)
-        XCTAssertFalse(state.phase.isVisible)
+        XCTAssertTrue(state.phase.isVisible)
+        XCTAssertEqual(state.mode, .workbench)
+        XCTAssertEqual(state.workbench.placement.main, records[0].identity)
+        XCTAssertFalse(failed.contains(.hideWorkbench))
+        XCTAssertNil(state.phase.controlledTarget)
+        XCTAssertEqual(state.keyboardFocus, .none)
         XCTAssertFalse(failed.contains(.setKeyboardFocus(.targetApplication)))
+        let next = Fixtures.dispatch(&state, .externalWindowFocused(records[2].identity))
+        XCTAssertEqual(try switchPlan(&state, next).intent.to, records[2].identity)
     }
 
     func testApplicationLevelFocusLossWaitsForConcreteIdentity() throws {

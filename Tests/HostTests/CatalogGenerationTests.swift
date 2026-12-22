@@ -101,19 +101,26 @@ final class DockingSettingsTests: XCTestCase {
         return defaults
     }
 
-    func testFreshInstallDefaultsToFill() {
+    func testFreshInstallDefaultsToFixed() {
         let defaults = suite()
         let settings = SettingsModel(defaults: defaults)
-        XCTAssertEqual(settings.mainAreaDocking, .fill,
+        XCTAssertEqual(settings.mainAreaDocking, .fixed,
                        "新装默认充满主区，否则工作台里窗口四周留空边")
         XCTAssertFalse(settings.dockingMigratedFromRespectful)
+    }
+
+    func testExplicitRestoreOnSwitchSurvivesRestart() {
+        let defaults = suite()
+        let settings = SettingsModel(defaults: defaults)
+        settings.mainAreaDocking = .fill
+        XCTAssertEqual(SettingsModel(defaults: defaults).mainAreaDocking, .fill)
     }
 
     func testLegacyRespectfulIsMigratedOnceAndSticks() {
         let defaults = suite()
         defaults.set(MainAreaDocking.respectful.rawValue, forKey: "mainAreaDocking")
         let first = SettingsModel(defaults: defaults)
-        XCTAssertEqual(first.mainAreaDocking, .fill, "旧默认值要迁到充满主区")
+        XCTAssertEqual(first.mainAreaDocking, .fixed, "旧默认值要迁到固定主区")
         XCTAssertTrue(first.dockingMigratedFromRespectful, "迁移必须留事实，诊断里能解释为什么变了")
 
         // 用户随后主动选回「尊重原尺寸」：重启后不得再被改掉。

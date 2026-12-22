@@ -381,15 +381,17 @@ final class AXWindowResolver: @unchecked Sendable {
     private enum GeometryWritePreparation {
         case cancelledBeforeWrite
         case unreadable
+        case unchanged(CGRect)
         case cancelledAfterSize(before: CGRect, sizeError: Int)
         case awaitingShrink(before: CGRect, sizeError: Int)
-        case written(before: CGRect, sizeError: Int, positionError: Int)
+        case written(before: CGRect, sizeError: Int?, positionError: Int?)
     }
 
     private enum PositionWritePreparation {
         case cancelled
         case unreadable
         case written(before: CGRect, error: Int)
+        case unchanged(CGRect)
     }
 
     private let executor: AXExecutor
@@ -528,6 +530,8 @@ final class AXWindowResolver: @unchecked Sendable {
         // 此时 before 已是 58,246，写后一致 ⇒ unchangedByWrite，整笔判"目标未被接受"并回滚。
         // 但那个读回本来就落在主区内，本该提交。补偿只在"确实改善了落点"时才覆盖结论。
         var preferred = Self.preferredReport(first: first, compensated: compensated)
+        preferred.didWriteSize = first.didWriteSize || compensated.didWriteSize
+        preferred.didWritePosition = first.didWritePosition || compensated.didWritePosition
         preferred.readBackMS = elapsed
         return preferred
     }
@@ -569,6 +573,7 @@ final class AXWindowResolver: @unchecked Sendable {
             guard let before = self.frame(of: element) else {
                 return PositionWritePreparation.unreadable
             }
+            if before.origin == targetOrigin { return PositionWritePreparation.unchanged(before) }
             // 目标矩形只是给判定用；真实尺寸来自写前实读，绝不为了"看着像主区"而裁小。
             return PositionWritePreparation.written(before: before,
                                                     error: self.writePosition(origin, element: element))
@@ -582,6 +587,9 @@ final class AXWindowResolver: @unchecked Sendable {
         }
         let target = CGRect(origin: targetOrigin, size: targetSize)
         switch preparation {
+        case let .unchanged(frame):
+            return GeometryWriteReport(target: frame, frameBeforeWrite: frame, sizeWriteError: 0,
+                                       positionWriteError: 0, readBack: frame, outcome: .exact(readBack: frame))
         case .cancelled:
             return Self.cancelledReport(target: target, before: nil, wroteSize: false,
                                         wrotePosition: false, readBack: nil)
@@ -610,6 +618,10 @@ final class AXWindowResolver: @unchecked Sendable {
         }
     }
 
+    static func sameSize(_ a: CGSize, _ b: CGSize) -> Bool {
+        abs(a.width - b.width) <= 0.5 && abs(a.height - b.height) <= 0.5
+    }
+
     private func writeOnce(_ target: CGRect,
                            element: AXUIElement,
                            permit: GeometryWritePermit) async -> GeometryWriteReport {
@@ -618,22 +630,28 @@ final class AXWindowResolver: @unchecked Sendable {
             guard permit.isGranted else { return GeometryWritePreparation.cancelledBeforeWrite }
             guard let before = self.frame(of: element) else { return GeometryWritePreparation.unreadable }
 
-            let sizeError = self.writeSize(target.size, element: element)
+            let resize = !Self.sameSize(before.size, target.size)
+            if !resize && before.origin == target.origin { return .unchanged(before) }
+            let sizeError = resize ? self.writeSize(target.size, element: element) : nil
             guard permit.isGranted else {
+                guard let sizeError else { return .cancelledBeforeWrite }
                 return GeometryWritePreparation.cancelledAfterSize(before: before, sizeError: sizeError)
             }
             // 缩小尚未生效时，应用可能按旧尺寸把位置限制在屏幕边缘。
             // 其余写入仍在同一个 AX job 内完成。
-            if before.width > target.width + self.geometryTolerance ||
+            if let sizeError, before.width > target.width + self.geometryTolerance ||
                 before.height > target.height + self.geometryTolerance {
                 return GeometryWritePreparation.awaitingShrink(before: before, sizeError: sizeError)
             }
-            let positionError = self.writePosition(target.origin, element: element)
+            let positionError = before.origin == target.origin ? nil : self.writePosition(target.origin, element: element)
             return GeometryWritePreparation.written(before: before, sizeError: sizeError,
                                                     positionError: positionError)
         }
 
         switch preparation {
+        case let .unchanged(frame):
+            return GeometryWriteReport(target: target, frameBeforeWrite: frame, sizeWriteError: 0,
+                                       positionWriteError: 0, readBack: frame, outcome: .exact(readBack: frame))
         case .cancelledBeforeWrite:
             return Self.cancelledReport(target: target, before: nil, wroteSize: false,
                                         wrotePosition: false, readBack: nil)
@@ -652,6 +670,11 @@ final class AXWindowResolver: @unchecked Sendable {
             let readBackStarted = CACurrentMediaTime()
             let shrunk = await readBackFrame(element, permit: permit) { frame in
                 frame.width <= target.width + 1 && frame.height <= target.height + 1
+            }
+            if let shrunk, shrunk.origin == target.origin, permit.isGranted {
+                return await readAfterGeometryWrite(target, before: before, element: element, permit: permit,
+                                                    sizeError: sizeError, positionError: nil,
+                                                    readBackStarted: readBackStarted)
             }
             let positionError: Int? = await executor.submit {
                 guard permit.isGranted else { return nil }
@@ -676,8 +699,8 @@ final class AXWindowResolver: @unchecked Sendable {
                                         before: CGRect,
                                         element: AXUIElement,
                                         permit: GeometryWritePermit,
-                                        sizeError: Int,
-                                        positionError: Int,
+                                        sizeError: Int?,
+                                        positionError: Int?,
                                         readBackStarted: CFTimeInterval) async -> GeometryWriteReport {
         let readBack = await readBackFrame(element, permit: permit) { frame in
             Self.deviation(target, frame) <= 1 &&
@@ -685,15 +708,15 @@ final class AXWindowResolver: @unchecked Sendable {
         }
         let elapsed = (CACurrentMediaTime() - readBackStarted) * 1000
         guard permit.isGranted else {
-            return Self.cancelledReport(target: target, before: before, wroteSize: true,
-                                        wrotePosition: true, readBack: readBack, sizeError: sizeError,
+            return Self.cancelledReport(target: target, before: before, wroteSize: sizeError != nil,
+                                        wrotePosition: positionError != nil, readBack: readBack, sizeError: sizeError ?? 0,
                                         readBackMS: elapsed)
         }
-        var report = Self.classify(target: target, before: before, sizeError: sizeError,
-                                   positionError: positionError, readBack: readBack,
+        var report = Self.classify(target: target, before: before, sizeError: sizeError ?? 0,
+                                   positionError: positionError ?? 0, readBack: readBack,
                                    tolerance: geometryTolerance)
-        report.didWriteSize = true
-        report.didWritePosition = true
+        report.didWriteSize = sizeError != nil
+        report.didWritePosition = positionError != nil
         report.readBackMS = elapsed
         return report
     }

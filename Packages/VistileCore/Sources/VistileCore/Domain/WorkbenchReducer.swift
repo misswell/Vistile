@@ -420,7 +420,7 @@ public enum WorkbenchReducer {
         state.workbench.activeContext = nil
         state.workbench.runningOperation = nil
         if state.workbench.placement.main == nil, state.mode == .workbench {
-            return emptyMainStateEffects(&state) + [.presentHint(hint)] + layoutEffects(state)
+            return relinquishWorkbenchFocus(&state) + [.presentHint(hint)] + layoutEffects(state)
         }
         if let main = state.workbench.placement.main, state.records[main] != nil {
             state.phase = .focused(target: main)
@@ -855,9 +855,10 @@ public enum WorkbenchReducer {
         } else {
             return [.presentHint(.workbenchMainFrameFailed(unavailableReason(decision)))]
         }
-        // 旧主（若存在）回到它的 resting frame：原始尺寸或用户明确保留的尺寸（方案 §8.1）。
+        // 中文：固定模式只调整新主。旧主保留原事务，统一退出时恢复。
+        // English: Only place the incoming window in fixed mode. Keep the outgoing journal intact.
         var restingTarget: CGRect?
-        if let from = placement.main, let fromRecord = state.records[from] {
+        if state.policy.mainAreaDocking != .fixed, let from = placement.main, let fromRecord = state.records[from] {
             restingTarget = state.transactions[from]?
                 .restoreTargetFrame(preserveUserGeometry: state.policy.preserveUserGeometry)
                 ?? fromRecord.frame
@@ -868,11 +869,11 @@ public enum WorkbenchReducer {
                                                 beforeFrame: actualFrame(state, identity) ?? record.frame,
                                                 beforeDisplayID: record.displayID),
                       writtenStep: true)
-        if let from = placement.main, let fromRecord = state.records[from], restingTarget != nil {
+        if let from = placement.main, let fromRecord = state.records[from] {
             before.record(OperationGeometrySnapshot(identity: from,
                                                     beforeFrame: actualFrame(state, from) ?? fromRecord.frame,
                                                     beforeDisplayID: fromRecord.displayID),
-                          writtenStep: true)
+                          writtenStep: restingTarget != nil)
         }
 
         let intent = WorkbenchSwitchIntent(token: token,
@@ -919,7 +920,8 @@ public enum WorkbenchReducer {
                                        presentation: WorkbenchPresenter.make(state: state,
                                                                               snapshot: snapshot,
                                                                               placement: placement),
-                                       placement: placementDecision)
+                                       placement: placementDecision,
+                                       keepsPreviousFrame: state.policy.mainAreaDocking == .fixed)
         return arm(&state,
                    context: context,
                    transactions: transactions,
@@ -974,7 +976,8 @@ public enum WorkbenchReducer {
             }
         }
         // 动过真实几何的步骤：把读回事实记回事务，退出恢复才知道"最后落在哪"（方案 §8.2.3）。
-        if result.step == .moveToMain || result.step == .restorePrevious, let identity = result.identity {
+        if result.step == .moveToMain || result.step == .restorePrevious, let identity = result.identity,
+           intent.beforeOperation.writtenOrder.contains(identity) {
             effects += recordObservedWrite(&state, identity: identity, outcome: result.outcome)
         }
         state.workbench.mainSwitch = .switching(intent: intent, step: nextStep(after: result.step))
@@ -1082,19 +1085,19 @@ public enum WorkbenchReducer {
         guard let intent = state.workbench.mainSwitch.intent, intent.token == token else { return [] }
         state.workbench.switchCorrection = nil
         let old = intent.from
-        if intent.followsExternalFocus || state.workbench.pendingExternalFocus != nil,
+        if intent.followsExternalFocus || state.workbench.pendingExternalFocus != nil
+            || (state.policy.mainAreaDocking == .fixed && state.workbench.pendingRailSelection != nil),
            let compensation, canClaimOperationIsHome(state, intent: intent, compensation: compensation) {
             state.workbench.mainSwitch = .idle
             state.workbench.activeContext = nil
             state.workbench.runningOperation = nil
             var effects = recordCompensationFacts(&state, intent: intent, compensation: compensation, reason: reason)
-            if state.workbench.pendingExternalFocus != nil || state.workbench.pendingRailSelection != nil {
-                state.phase = .overview
-                state.keyboardFocus = .none
-                syncTransitionActivity(&state)
-                effects += [.setKeyboardFocus(.none)] + layoutEffects(state)
-            } else {
-                effects += SessionReducer.exitToHidden(&state) + [.presentHint(.workbenchSwitchFailed(reason))]
+            // 中文：几何已归位，保留布局。外部应用仍在前台，不能宣称旧主已获焦。
+            // English: Geometry is safe. Keep the layout without claiming focus for the old main.
+            effects += relinquishWorkbenchFocus(&state) + layoutEffects(state)
+            if state.workbench.pendingExternalFocus == nil, state.workbench.pendingRailSelection == nil,
+               !state.workbench.pendingReturnToOverview {
+                effects.append(.presentHint(.workbenchSwitchFailed(reason)))
             }
             return effects
         }
@@ -1785,7 +1788,7 @@ public enum WorkbenchReducer {
         var effects: [SessionEffect] = []
         syncTransitionActivity(&state)
         if !state.workbench.mainSwitch.isBusy, !state.workbench.modeTransition.isTransitioning {
-            effects += emptyMainStateEffects(&state)
+            effects += relinquishWorkbenchFocus(&state)
         }
         effects.append(.resolveWorkbenchReplacement(closed: identity))
         return effects
@@ -1816,14 +1819,14 @@ public enum WorkbenchReducer {
         guard let selected = host ?? ordered.first(where: { canFollowFocus(state, identity: $0) }),
               let slot = state.workbench.placement.slot(of: selected) else {
             state.workbench.pendingReplacement = nil
-            return focusOperationIsBusy(state) ? [] : emptyMainStateEffects(&state) + layoutEffects(state)
+            return focusOperationIsBusy(state) ? [] : relinquishWorkbenchFocus(&state) + layoutEffects(state)
         }
         state.workbench.pendingRailSelection = WorkbenchPendingSelection(identity: selected, slot: slot,
                                                                          followsExternalFocus: selected == host)
         return []
     }
 
-    private static func emptyMainStateEffects(_ state: inout SessionState) -> [SessionEffect] {
+    private static func relinquishWorkbenchFocus(_ state: inout SessionState) -> [SessionEffect] {
         state.phase = .overview
         state.keyboardFocus = .none
         syncTransitionActivity(&state)
@@ -1861,7 +1864,7 @@ public enum WorkbenchReducer {
         state.workbench.mainSwitch = .idle
         state.workbench.activeContext = nil
         state.workbench.runningOperation = nil
-        return emptyMainStateEffects(&state) + [.presentHint(.workbenchSwitchFailed(reason))] + layoutEffects(state)
+        return relinquishWorkbenchFocus(&state) + [.presentHint(.workbenchSwitchFailed(reason))] + layoutEffects(state)
     }
 
     /// 目录回来后的轨道同步：关闭的留空，新窗口填空或尾部追加（方案 §6.2、§4.4.7）。

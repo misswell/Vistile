@@ -320,7 +320,7 @@ struct SettingsRootView: View {
             Picker("主区停靠", selection: binding({ $0.mainAreaDocking }, { $0.mainAreaDocking = $1 })) {
                 ForEach(MainAreaDocking.presentationOrder, id: \.self) { Text($0.displayName).tag($0) }
             }
-            Text("充满主区（默认）：可调窗口精确铺满主区，工作台里不留四周空边。尊重原尺寸：窗口保持桌面上的大小居中在主区，只有超出主区才充满。")
+            Text("固定主区（默认）会保留已切换窗口的大小和位置，退出会话时统一还原。尊重原尺寸会优先居中显示。每次还原会在切换时将上一个窗口放回桌面原位。")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 Text("栏尺寸")

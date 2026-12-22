@@ -68,6 +68,10 @@ final class WorkbenchSwitchCoordinator {
     private var activeIdentities: [WindowIdentity] = []
     /// latest-wins 合并键前缀：布局微调同一主窗口只保留最后一个未执行目标。
     private var settleCounter = 0
+    // 中文：只复用当前会话、相同主区下已验证的受限尺寸。真实窗口变化即失效。
+    // English: Reuse a verified constrained fit only for the same session, viewport and observed frame.
+    private var fitSession: UUID?
+    private var constrainedFits: [WindowIdentity: (area: CGRect, frame: CGRect)] = [:]
 
     /// 一次步骤产生的真实副作用：补偿按逆序还原。
     private struct SideEffect: Hashable, Sendable {
@@ -294,6 +298,9 @@ final class WorkbenchSwitchCoordinator {
         let activationOutcome: WorkbenchStepOutcome
         if intent.followsExternalFocus {
             activationOutcome = await verifyExternalFocus(intent.to)
+        } else if frontmostProcessID() == intent.to.processID,
+                  await verifyExternalFocus(intent.to).allowsContinue {
+            activationOutcome = .succeeded(readBack: nil)
         } else {
             sideEffects.append(SideEffect(identity: intent.to, kind: .activation))
             let activation = await focus.activateAndRaise(intent.to, permit: permit)
@@ -632,7 +639,8 @@ final class WorkbenchSwitchCoordinator {
 
         // 句柄取不到先复核目录（带截止时间反复复核：窗口移动中的瞬时坏采样，或捕捉权限成串短暂被拒），
         // 预算用尽仍拿不到才按事实拒绝。
-        guard let ax = await catalog.axEntryAfterReview(for: record, budget: Self.interactiveAXBudget) else {
+        guard let ax = await catalog.axEntryAfterReview(for: record, budget: Self.interactiveAXBudget,
+            shouldContinue: { permit.isGranted && !self.shouldPreserveExternalFocus(context.transitionToken) }) else {
             await undoMinimizeRelease(identity: identity, context: context,
                                       reason: "拿不到 AX 句柄（身份未唯一确定）")
             return .refused("拿不到 AX 句柄（身份未唯一确定）")
@@ -714,10 +722,34 @@ final class WorkbenchSwitchCoordinator {
             return .refused("操作已被撤销，未写入几何")
         }
 
+        if fitSession != context.sessionID {
+            fitSession = context.sessionID
+            constrainedFits.removeAll()
+        }
+        let cachedFit = constrainedFits[identity]
+        let reusesFit = mainAreaDocking == .fixed && cachedFit?.area == mainRect
+            && cachedFit?.frame == before && entry.lastProvisionalFrame == before
+        let unchangedSize = AXWindowResolver.sameSize(before.size, planned.size)
+        guard permit.isGranted, !shouldPreserveExternalFocus(context.transitionToken) else {
+            await undoMinimizeRelease(identity: identity, context: context, reason: "操作已撤销，未写入几何")
+            return .refused("操作已撤销，未写入几何")
+        }
+        if (before == planned || reusesFit),
+           MainPlacementPolicy.verify(readBack: before, mainRect: mainRect,
+                                      topRailRect: topRailRect, sideRailRect: sideRailRect).isAccepted {
+            let outcome = WorkbenchStepOutcome.succeeded(readBack: before)
+            let geometry = GeometryOutcome.exact(readBack: before)
+            if activate {
+                return await confirmActivation(outcome: outcome, identity: identity, geometry: geometry,
+                                               record: record, permit: permit)
+            }
+            return PlacementResult(step: outcome, geometry: geometry)
+        }
+        constrainedFits.removeValue(forKey: identity)
         let started = CACurrentMediaTime()
         focus.beginProgrammaticWrite(identity)
         let write: GeometryWriteReport
-        if decision.writesSize {
+        if decision.writesSize && !unchangedSize {
             write = await writer.apply(frame: planned, element: ax.element, permit: permit)
         } else {
             // move-only：只写位置，尺寸保持实读值（方案 §9.1）。
@@ -748,7 +780,7 @@ final class WorkbenchSwitchCoordinator {
             sideEffects.append(SideEffect(identity: identity, kind: .geometry(restoredMinimized: true)))
         }
         VistileLog.session.log(level: .info,
-                               "[写入] \(identity.journalKey, privacy: .public) 方式=\(decision.writesSize ? "尺寸+位置" : "仅移动", privacy: .public) 目标=\(RecoveryCoordinator.text(planned), privacy: .public) 写前=\(RecoveryCoordinator.text(before), privacy: .public) 读回=\(write.readBack.map(RecoveryCoordinator.text) ?? "-", privacy: .public) size错误=\(write.sizeWriteError) position错误=\(write.positionWriteError) 结论=\(write.outcome.message, privacy: .public)")
+                               "[写入] \(identity.journalKey, privacy: .public) 方式=\(write.didWriteSize ? "尺寸+位置" : "仅移动", privacy: .public) 目标=\(RecoveryCoordinator.text(planned), privacy: .public) 写前=\(RecoveryCoordinator.text(before), privacy: .public) 读回=\(write.readBack.map(RecoveryCoordinator.text) ?? "-", privacy: .public) size错误=\(write.sizeWriteError) position错误=\(write.positionWriteError) 结论=\(write.outcome.message, privacy: .public)")
 
         // 许可中途被撤销：一半几何已经落地，这不是"落位"，只能按部分事实交给补偿（方案 §5.2）。
         if write.isCancelled {
@@ -796,6 +828,10 @@ final class WorkbenchSwitchCoordinator {
                                                  target: planned, record: record,
                                                  element: ax.element, permit: permit) {
                 return PlacementResult(step: refusal, geometry: write.outcome)
+            }
+            if mainAreaDocking == .fixed, write.didWriteSize, case .constrained = write.outcome,
+               !AXWindowResolver.sameSize(frame.size, planned.size) {
+                constrainedFits[identity] = (mainRect, frame)
             }
             let outcome: WorkbenchStepOutcome = write.outcome.settlesGeometryTransaction
                 ? .succeeded(readBack: frame)
@@ -1252,7 +1288,7 @@ final class WorkbenchSwitchCoordinator {
         let preserveExternalFocus = shouldPreserveExternalFocus(token)
         let reActivate = plan.intent.followsExternalFocus || preserveExternalFocus ? nil : plan.intent.from
         if preserveExternalFocus {
-            await compensate(reason: "外部焦点已改变，停止旧交换并保留当前焦点",
+            await compensate(reason: "已有更新的窗口选择，停止旧交换并保留当前焦点",
                              context: context, token: token, reActivate: reActivate, transition: false)
             return false
         }

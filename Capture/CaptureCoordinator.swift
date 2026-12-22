@@ -29,6 +29,7 @@ enum CaptureTargetVisibility: Hashable, Sendable {
     case offscreen
     /// 隐藏、锁屏、会话结束：不占流也不轮询。
     case paused
+    case snapshot
 
     /// 默认档（未显式分级时按可见卡片处理）。
     static let fallback: CaptureTargetVisibility = .visible
@@ -37,7 +38,7 @@ enum CaptureTargetVisibility: Hashable, Sendable {
     var rank: Int {
         switch self {
         case .transition: return 0
-        case .visible: return 1
+        case .snapshot, .visible: return 1
         case .prefetch: return 2
         case .offscreen: return 3
         case .paused: return 4
@@ -51,7 +52,7 @@ enum CaptureTargetVisibility: Hashable, Sendable {
         case .visible: return .visible
         case .prefetch: return .prefetch
         case .offscreen: return .offscreen
-        case .paused: return .paused
+        case .snapshot, .paused: return .paused
         }
     }
 }
@@ -89,7 +90,7 @@ struct CaptureTarget: Hashable {
 
 private struct PendingPoll {
     let identity: WindowIdentity
-    let intervalMilliseconds: Int
+    let intervalMilliseconds: Int? // nil = one still frame, no timer
     let round: CaptureRoundToken
     let generation: UInt64
 }
@@ -201,6 +202,7 @@ final class CaptureCoordinator {
     private var inFlightStarts: Set<CaptureRunID> = []
     private var pendingStarts: [PendingStart] = []
     private var polledIntervals: [WindowIdentity: Int] = [:]
+    private var snapshotAttempts: Set<WindowIdentity> = []
     private var pollTimers: [WindowIdentity: Timer] = [:]
     private var pollTasks: [UUID: Task<Void, Never>] = [:]
     private var activePolls: [UUID: ActivePoll] = [:]
@@ -309,6 +311,7 @@ final class CaptureCoordinator {
     }
 
     func mode(for identity: WindowIdentity) -> DesiredCaptureMode {
+        if desiredTargets[identity]?.visibility.coreVisibility == .paused { return .paused }
         if let interval = polledIntervals[identity] { return .poll(intervalMilliseconds: interval) }
         if runs[identity] != nil { return .live }
         return desiredTargets[identity] == nil ? .paused
@@ -609,12 +612,17 @@ final class CaptureCoordinator {
     /// 调用返回即"逻辑已失效"，底层是否停止由 `waitForQuiet()` 给结论。
     func stopAll(releasingMailboxes: Bool = false) {
         round = round.next()
+        snapshotAttempts.removeAll()
         desiredTargets.removeAll()
         pendingStarts.removeAll()
         // 停止/取消从不延后：合并中的重配意图随本轮一起作废（方案 §13.2）。
         pendingReconfigurations.removeAll()
         reconfigurationCycleScheduled = false
-        for identity in Array(runs.keys) { terminate(identity: identity) }
+        for identity in Array(runs.keys) {
+            // Freeze the last frame before asynchronous stream shutdown.
+            if !releasingMailboxes { mailboxes[identity]?.beginRun() }
+            terminate(identity: identity)
+        }
         let pollingIdentities = Set(pollTimers.keys)
             .union(pendingPolls.keys)
             .union(activePollByIdentity.keys)
@@ -646,16 +654,29 @@ final class CaptureCoordinator {
 
     /// 计划里要求轮询的目标才有定时器；升降级滞后由 planner 决定，sync 不会把它又变成直播流。
     private func reconcilePolling(plan: CaptureModePlan, round: CaptureRoundToken) {
+        let snapshots = desiredTargets.filter { $0.value.visibility == .snapshot
+            && $0.value.isCapturable && !$0.value.isMinimized }
+        for identity in snapshotAttempts.subtracting(snapshots.keys) {
+            stopPolling(identity)
+            snapshotAttempts.remove(identity)
+        }
         for identity in Array(pollTimers.keys) {
             let mode = plan.modes[identity] ?? .paused
             if case let .poll(interval) = mode, polledIntervals[identity] == interval { continue }
             stopPolling(identity)
-            if plan.modes[identity] == nil { polledIntervals.removeValue(forKey: identity) }
+            if plan.mode(for: identity) == .paused { polledIntervals.removeValue(forKey: identity) }
         }
         for (identity, mode) in plan.modes.sorted(by: { $0.key.journalKey < $1.key.journalKey }) {
             guard case let .poll(interval) = mode, let target = desiredTargets[identity] else { continue }
             if polledIntervals[identity] == interval, pollTimers[identity] != nil { continue }
             startPolling(target, intervalMilliseconds: interval, round: round, drainImmediately: false)
+        }
+        // 中文：缺帧时只补一次，复用两路并发上限，失败不随布局刷新重试。
+        // English: Fill missing frames once under the same concurrency cap, even on failure.
+        for (identity, target) in snapshots where mailboxes[identity]?.lastPublishedAt == nil {
+            guard snapshotAttempts.insert(identity).inserted else { continue }
+            captureSingleFrame(target, intervalMilliseconds: nil, round: round,
+                               generation: advancePollGeneration(for: identity), drainImmediately: false)
         }
         drainPendingPolls()
     }
@@ -712,7 +733,7 @@ final class CaptureCoordinator {
     /// 一次性单窗口捕获（公开 SCScreenshotManager，由 `singleFrame` 注入）。
     /// 跨窗口共享两路预算；同一窗口最多一个物理请求，等待中的重复 tick 合并为一条最新意图。
     private func captureSingleFrame(_ target: CaptureTarget,
-                                    intervalMilliseconds: Int,
+                                    intervalMilliseconds: Int?,
                                     round: CaptureRoundToken,
                                     generation: UInt64,
                                     drainImmediately: Bool = true) {
@@ -754,11 +775,12 @@ final class CaptureCoordinator {
     }
 
     private func isCurrentPoll(_ request: PendingPoll) -> Bool {
-        request.round == round
-            && pollGenerations[request.identity] == request.generation
-            && pollTimers[request.identity] != nil
-            && polledIntervals[request.identity] == request.intervalMilliseconds
-            && desiredTargets[request.identity] != nil
+        guard request.round == round, pollGenerations[request.identity] == request.generation,
+              let target = desiredTargets[request.identity] else { return false }
+        guard let interval = request.intervalMilliseconds else {
+            return target.visibility == .snapshot && snapshotAttempts.contains(request.identity)
+        }
+        return pollTimers[request.identity] != nil && polledIntervals[request.identity] == interval
     }
 
     private func advancePollGeneration(for identity: WindowIdentity) -> UInt64 {
@@ -818,7 +840,9 @@ final class CaptureCoordinator {
             case .unavailable:
                 break
             case .failed:
-                onFact?(.failed(request.identity, "低频更新捕获失败"))
+                if request.intervalMilliseconds != nil {
+                    onFact?(.failed(request.identity, "低频更新捕获失败"))
+                }
             case .image:
                 // 降级事实只在 startPolling 改变轮询状态时宣布一次；例行轮询帧只驱动重绘。
                 // 若每帧都发事实，reducer 侧会把同一个低频间隔反复写回并触发全量同步

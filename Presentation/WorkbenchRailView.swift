@@ -353,12 +353,17 @@ final class WorkbenchRailView: NSView {
             let record = card?.record
             let screenRect = window?.convertToScreen(entry.cellRect) ?? entry.cellRect
             let slot = entry.slot
+            let previewStatus: String
+            switch record?.capture {
+            case .live, .starting, .lowFrequency, .idle: previewStatus = "静态预览"
+            default: previewStatus = CardAccessibilityBuilder.statusText(record?.capture)
+            }
             let pinnedSuffix = card?.isPinned == true ? "，已固定在顶部" : ""
             return CardAccessibilityDescriptor(
                 screenRect: screenRect,
                 applicationName: record?.applicationName ?? "未知应用",
                 title: record?.title ?? "",
-                statusText: CardAccessibilityBuilder.statusText(record?.capture) + pinnedSuffix
+                statusText: previewStatus + pinnedSuffix
                     + (card?.isCurrent == true ? "，当前窗口" : ""),
                 roleDescription: "\(railName)卡片 \(position)",
                 actionName: "切换到主工作区",

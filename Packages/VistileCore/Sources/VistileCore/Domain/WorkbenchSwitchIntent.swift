@@ -176,7 +176,9 @@ public struct WorkbenchSwitchPlan: Hashable, Sendable {
     public let displayID: UInt32
     /// B 的目标：主区矩形（应用可能按自身约束返回更小的实际值，以读回为准）。
     public let mainTargetFrame: CGRect
-    /// A 的落点：它原来的预览位置（restingFrame），首次选择时为 nil。
+    /// 固定模式不还原旧主。Fixed docking leaves the previous window in place.
+    public let keepsPreviousFrame: Bool
+    /// A 的落点：首次选择或固定主区时为 nil。
     public let restingTargetFrame: CGRect?
     /// A 回到的是哪个 slot；nil 表示 A 不属于任何轨道（例如首次进入）。
     public let restingSlot: RailSlotID?
@@ -199,7 +201,9 @@ public struct WorkbenchSwitchPlan: Hashable, Sendable {
                 restingSlot: RailSlotID?,
                 snapshot: WorkbenchLayoutSnapshot,
                 presentation: WorkbenchPresentation,
-                placement: MainPlacementDecision) {
+                placement: MainPlacementDecision,
+                keepsPreviousFrame: Bool = false) {
+        self.keepsPreviousFrame = keepsPreviousFrame
         self.intent = intent
         self.displayID = displayID
         self.mainTargetFrame = mainTargetFrame

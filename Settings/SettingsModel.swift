@@ -144,7 +144,7 @@ final class SettingsModel: ObservableObject {
     @Published var density: LayoutDensity { didSet { defaults.set(density.rawValue, for: .density) } }
     @Published var showsTitles: Bool { didSet { defaults.set(showsTitles, for: .showsTitles) } }
     @Published var sortMode: OverviewSortMode { didSet { defaults.set(sortMode.rawValue, for: .sortMode) } }
-    /// 主区停靠模式：尊重原尺寸（默认）或充满主区（v0.1.41 前的旧语义）。
+    /// 主区停靠模式，显式选择优先于默认值。
     @Published var mainAreaDocking: MainAreaDocking {
         didSet {
             defaults.set(mainAreaDocking.rawValue, for: .mainAreaDocking)
@@ -218,7 +218,7 @@ final class SettingsModel: ObservableObject {
             Key.density.rawValue: LayoutDensity.standard.rawValue,
             Key.showsTitles.rawValue: true,
             Key.sortMode.rawValue: OverviewSortMode.remembered.rawValue,
-            Key.mainAreaDocking.rawValue: MainAreaDocking.fill.rawValue,
+            Key.mainAreaDocking.rawValue: MainAreaDocking.fixed.rawValue,
             Key.foregroundWidth.rawValue: 0.86,
             Key.foregroundHeight.rawValue: 0.88,
             Key.backgroundClickSwitches.rawValue: false,
@@ -244,18 +244,14 @@ final class SettingsModel: ObservableObject {
         density = LayoutDensity(rawValue: defaults.string(for: .density) ?? "") ?? .standard
         showsTitles = defaults.bool(for: .showsTitles)
         sortMode = OverviewSortMode(rawValue: defaults.string(for: .sortMode) ?? "") ?? .remembered
-        // 停靠模式：v0.1.52 起默认改为「充满主区」。旧版本会把默认值 .respectful 写进盘里
-        // （设置页一打开就落盘），因此"没选过"和"选过 respectful"在盘上分不开。
-        // 迁移规则：盘上是 respectful 且从未显式改过（没有 dockingChosen 标记）→ 迁到 fill，
-        // 并写回标记，之后用户自己再选 respectful 就不会被再次改掉。
-        let storedDocking = defaults.string(for: .mainAreaDocking)
+        // 中文：只有显式选择才覆盖新默认，旧版本曾把默认值写入偏好。
+        // English: Ignore auto-persisted legacy defaults, but retain explicit user choices.
+        let storedDocking = defaults.string(for: .mainAreaDocking).flatMap(MainAreaDocking.init(rawValue:))
         let dockingChosen = defaults.bool(for: .dockingChosen)
-        if storedDocking == MainAreaDocking.respectful.rawValue, !dockingChosen {
-            mainAreaDocking = .fill
-            defaults.set(MainAreaDocking.fill.rawValue, for: .mainAreaDocking)
-            dockingMigratedFromRespectful = true
-        } else {
-            mainAreaDocking = MainAreaDocking(rawValue: storedDocking ?? "") ?? .fill
+        mainAreaDocking = dockingChosen ? (storedDocking ?? .fixed) : .fixed
+        dockingMigratedFromRespectful = !dockingChosen && storedDocking == .respectful
+        if !dockingChosen && storedDocking != .fixed {
+            defaults.set(MainAreaDocking.fixed.rawValue, for: .mainAreaDocking)
         }
         foregroundWidthRatio = defaults.double(for: .foregroundWidth)
         foregroundHeightRatio = defaults.double(for: .foregroundHeight)

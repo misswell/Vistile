@@ -473,7 +473,7 @@ final class WorkbenchRailViewTests: XCTestCase {
         let first = try XCTUnwrap(children.first as? CardAccessibilityElement)
         XCTAssertEqual(first.accessibilityRole(), .button)
         XCTAssertEqual(first.accessibilityRoleDescription(), "顶栏卡片 1", "位置按可见顺序朗读")
-        XCTAssertEqual(first.accessibilityLabel(), "App2，窗口 2，实时画面",
+        XCTAssertEqual(first.accessibilityLabel(), "App2，窗口 2，静态预览",
                        "朗读必须包含应用、窗口名与真实捕获状态")
 
         let customActions = try XCTUnwrap(first.accessibilityCustomActions())
@@ -566,7 +566,7 @@ final class WorkbenchRailViewTests: XCTestCase {
         let children = try XCTUnwrap(view.accessibilityChildren())
         let firstCard = try XCTUnwrap(children.first as? CardAccessibilityElement)
         XCTAssertEqual(firstCard.accessibilityRoleDescription(), "顶栏卡片 1")
-        XCTAssertEqual(firstCard.accessibilityLabel(), "App2，窗口 2，实时画面，已固定在顶部",
+        XCTAssertEqual(firstCard.accessibilityLabel(), "App2，窗口 2，静态预览，已固定在顶部",
                        "固定事实必须能被朗读出来，而不是只画一个色块")
 
         // 撤掉固定：标记与菜单标题都跟着回去。

@@ -112,11 +112,13 @@ final class WindowCatalog {
 
     func axEntryAfterReview(for record: WindowRecord,
                             reason: DiscoveryReason = .windowEvent,
-                            budget: TimeInterval = WindowCatalog.axConfirmBudget) async -> AXWindowEntry? {
+                            budget: TimeInterval = WindowCatalog.axConfirmBudget,
+                            shouldContinue: () -> Bool = { true }) async -> AXWindowEntry? {
         if let entry = axEntry(for: record) { return entry }
         let deadline = CACurrentMediaTime() + budget
-        while CACurrentMediaTime() < deadline {
+        while CACurrentMediaTime() < deadline, shouldContinue() {
             await refreshAndWait(reason: reason)
+            guard shouldContinue() else { return nil }
             if let fresh = self.record(for: record.identity), let entry = axEntry(for: fresh) {
                 return entry
             }

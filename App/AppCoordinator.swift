@@ -71,6 +71,9 @@ final class AppCoordinator {
     private var directEntrySelectionQueued = false
     var isOpeningCurrentWindowWorkbench: Bool { directEntryTask != nil || directWorkbenchTarget != nil }
     private var focusFollowTask: Task<Void, Never>?
+    private var workbenchMouseMonitor: Any?
+    private var clickConfirmation: Task<Void, Never>?
+    private var dockClickAt: CFTimeInterval?
     private var focusFollowRevision: UInt64 = 0
     /// 最近一次由我们自己发出的激活/置前时刻：这段时间内的焦点通知是我们的回声，不是用户意图。
     private var selfActivationStamp: CFTimeInterval = 0
@@ -348,7 +351,13 @@ final class AppCoordinator {
         modes.onSceneFacts = { [weak self] kind, facts in self?.handleSceneFacts(kind: kind, facts: facts) }
         // 交换执行器不自己判断状态：每一步都回来问唯一状态机这次交换还算不算数（方案 §8.2）。
         switchCoordinator.shouldPreserveExternalFocus = { [weak self] token in
-            guard let self, self.state.workbench.mainSwitch.intent?.token == token else { return false }
+            guard let self, let intent = self.state.workbench.mainSwitch.intent, intent.token == token else { return false }
+            if self.state.policy.mainAreaDocking == .fixed,
+               let next = self.state.workbench.pendingRailSelection,
+               next.identity != intent.to, next.identity != intent.from,
+               self.state.workbench.placement.occupant(at: next.slot) == next.identity {
+                return true
+            }
             return self.state.workbench.pendingExternalFocus != nil
                 || self.state.workbench.pendingRailSelection?.followsExternalFocus == true
         }
@@ -384,6 +393,7 @@ final class AppCoordinator {
             log("journal", "事务日志不可读，已归档：\(issue)")
             recorder.record("事务日志", subject: "启动读取", result: .failed, detail: issue)
         }
+        switchCoordinator.mainAreaDocking = settings.mainAreaDocking
         dispatch(.policyChanged(settings.sessionPolicy()))
         dispatch(.settingsChanged(density: settings.density))
 
@@ -627,6 +637,8 @@ final class AppCoordinator {
         case .railCardSelected, .overviewCardSelected, .currentWindowWorkbenchRequested,
              .returnToOverviewRequested, .escapePressed, .globalShortcut, .returnShortcut,
              .backgroundClicked, .quitRequested:
+            clickConfirmation?.cancel()
+            dockClickAt = nil
             selectionReviewTask?.cancel()
             selectionReviewTask = nil
             focusFollowTask?.cancel()
@@ -679,6 +691,9 @@ final class AppCoordinator {
         guard case let .focusLost(origin) = event else { return false }
         if state.mode == .workbench || state.workbench.modeTransition.isTransitioning {
             if case .internalInteraction = origin { return false }
+            if origin == .commandTab || origin == .dock, let pid = frontmostProcessID() {
+                confirmWorkbenchInput(pid: pid, windowID: nil)
+            }
             requestWorkbenchFocusFollow()
             return true
         }
@@ -701,6 +716,68 @@ final class AppCoordinator {
         !isTerminationBegun && state.phase.isVisible
             && (state.mode == .workbench || state.workbench.modeTransition.isTransitioning)
             && !state.workbench.pendingReturnToOverview
+    }
+
+    // 中文：只在工作台观察鼠标按下。普通激活通知仍走稳定等待，不监听键盘。
+    // English: Observe clicks only while the workbench is open. Unattributed activations still settle.
+    private func startWorkbenchInput() {
+        guard registersGlobalHotKey, workbenchMouseMonitor == nil else { return }
+        workbenchMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            guard let self, self.canFollowWorkbenchFocus, let cg = event.cgEvent else { return }
+            self.clickConfirmation?.cancel()
+            self.dockClickAt = nil
+            let pid = pid_t(truncatingIfNeeded: cg.getIntegerValueField(.eventTargetUnixProcessID))
+            if pid > 0, NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.dock" {
+                self.dockClickAt = CACurrentMediaTime()
+                return
+            }
+            let id = UInt32(truncatingIfNeeded: cg.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent))
+            let number = id == 0 ? UInt32(clamping: event.windowNumber) : id
+            guard number > 0, let target = self.state.records.keys.first(where: {
+                $0.windowID == number && (pid <= 0 || $0.processID == pid)
+            }), target != self.state.workbench.placement.main || self.state.workbench.mainSwitch.isBusy else { return }
+            self.confirmWorkbenchInput(pid: target.processID, windowID: number)
+        }
+    }
+
+    private func stopWorkbenchInput() {
+        if let monitor = workbenchMouseMonitor { NSEvent.removeMonitor(monitor) }
+        workbenchMouseMonitor = nil
+        clickConfirmation?.cancel()
+        clickConfirmation = nil
+        dockClickAt = nil
+    }
+
+    // 中文：明确输入可绕过冷却，但必须同时核对进程、AX 焦点和点击的窗口。
+    // English: Bypass cooldown only after the process, focused AX element and click agree.
+    func confirmWorkbenchInput(pid: pid_t, windowID: UInt32?) {
+        clickConfirmation?.cancel()
+        guard canFollowWorkbenchFocus, pid != ProcessInfo.processInfo.processIdentifier else { return }
+        let session = state.sessionID, epoch = state.sessionEpoch
+        clickConfirmation = Task { [weak self] in
+            for delay: UInt64 in [35_000_000, 65_000_000] {
+                try? await Task.sleep(nanoseconds: delay)
+                guard !Task.isCancelled, let self, self.canFollowWorkbenchFocus,
+                      self.isCurrentVisibleSession(session, epoch: epoch) else { return }
+                guard self.frontmostProcessID() == pid,
+                      let focused = await self.focusReader.focusedWindow(pid: pid),
+                      !Task.isCancelled, self.isCurrentVisibleSession(session, epoch: epoch),
+                      self.canFollowWorkbenchFocus, self.frontmostProcessID() == pid,
+                      !focused.snapshot.isSheetLike,
+                      let record = self.catalog.record(forAXElement: focused.element, processID: pid),
+                      windowID == nil || record.identity.windowID == windowID,
+                      self.state.records[record.identity] != nil else { continue }
+                self.focusFollowTask?.cancel()
+                self.focusFollowRevision &+= 1
+                self.lastFocusFollowStamp = CACurrentMediaTime()
+                if let closed = self.state.workbench.pendingReplacement, !self.state.workbench.hasAutoPromotionAttempted {
+                    self.dispatch(.workbenchReplacementResolved(closed: closed, candidate: record.identity))
+                } else {
+                    self.dispatch(.externalWindowFocused(record.identity))
+                }
+                return
+            }
+        }
     }
 
     func requestWorkbenchFocusFollow() {
@@ -1284,6 +1361,9 @@ final class AppCoordinator {
             cancelDirectEntry()
             registerContext(plan.operationContext)
             // 投影立刻生效：总览面板收起、两栏按冻结几何显示，然后才写主窗口（方案 §4.2）。
+            // Stop overview streams before the animation defers the next capture sync.
+            capture.stopAll()
+            startWorkbenchInput()
             workbenchPresentation = plan.presentation
             ensureWorkbenchControllers()
             // 承载层先上屏（同一 tick 内同步画第一帧），真实窗口的 resize/聚焦都发生在遮罩之后（方案 §10.1）。
@@ -1704,6 +1784,7 @@ final class AppCoordinator {
     }
 
     private func hideWorkbenchPanels() {
+        stopWorkbenchInput()
         hideWorkbenchBackdrops()
         for controller in workbenchControllers.values {
             controller.hide()
@@ -1749,50 +1830,29 @@ final class AppCoordinator {
 
     // MARK: - 捕获需求分级（方案 §13.1）
 
-    /// 可见性分档的中间结果：每档一个身份集合，顺序即优先级（方案 §13.1）。
     struct CaptureVisibilityPlan {
         var transition: Set<WindowIdentity> = []
         var visible: Set<WindowIdentity> = []
-        var prefetch: Set<WindowIdentity> = []
-        /// 真实主区窗口：它自己就是画面，不该再占一条缩略捕获流（方案 §13.1）。
         var excluded: Set<WindowIdentity> = []
+        var snapshots: Set<WindowIdentity> = []
     }
 
-    /// 一张卡的画面需求来自四个事实，按固定顺序取第一档命中：
-    /// 过渡参与者 → 此刻可见 → 相邻一屏内的预取 → 离屏。
-    ///
-    /// 为什么不能只看"有没有格子"：滚动即将进入视口的卡片要提前有缓存帧，
-    /// 而远离视口的卡片还在抢直播名额，可见卡片就永远回不到实时（方案 §13.1 末段）。
     func captureVisibilityPlan() -> CaptureVisibilityPlan {
         var plan = CaptureVisibilityPlan()
-        // 1. 过渡参与者：状态机正在操作的身份 + 执行器在途身份 + 承载层正在飞的身份。
-        for identity in transitionParticipants { plan.transition.insert(identity) }
         if let presentation = workbenchPresentation {
-            // 2. 可见：投影自己按 viewport 判定，宿主不另算一套。
-            for card in presentation.cards where card.isVisible { plan.visible.insert(card.identity) }
-            // 3. 邻近预取：每条栏各取"可见序号范围 ± 一屏卡片数"，绝不越界到整条栏（方案 §13.1）。
-            for rail in [RailKind.top, .side] {
-                let ordinals = presentation.cards.filter { $0.slot.rail == rail }.map { $0.slot.ordinal }
-                let visibleOrdinals = presentation.cards.filter { $0.slot.rail == rail && $0.isVisible }
-                    .map { $0.slot.ordinal }
-                guard let first = visibleOrdinals.min(), let last = visibleOrdinals.max() else { continue }
-                // 一屏能放几张按当前可见数量估，至少 1 张；上界即"相邻一屏"。
-                let span = max(1, visibleOrdinals.count)
-                let lower = first - span, upper = last + span
-                for card in presentation.cards
-                where card.slot.rail == rail && card.slot.ordinal >= lower && card.slot.ordinal <= upper {
-                    plan.prefetch.insert(card.identity)
+            // 中文：工作台只复用静态帧。切换、滚动和预取均不能重新启动实时流。
+            // English: Workbench cards stay static even during swaps, scrolling and prefetch.
+            for card in presentation.cards {
+                if card.isVisible && card.identity != presentation.mainIdentity {
+                    plan.snapshots.insert(card.identity)
+                } else {
+                    plan.excluded.insert(card.identity)
                 }
             }
-            // 主区是真实窗口，屏幕上已经有一份：继续为它的轨道副本开流会让 macOS
-            // 在这个窗口上叠加“共享窗口”系统标识（本机实测）。主窗口不再捕获，
-            // 轨道副本保留最后一帧；过渡画面用的是面板，不依赖主窗口的捕获帧。
-            if let main = presentation.mainIdentity, presentation.mainRecord != nil {
-                plan.excluded.insert(main)
-            }
+            if let main = presentation.mainIdentity { plan.excluded.insert(main) }
         } else {
-            // 总览：有格子的算可见；没有格子的（overflow/被过滤）算离屏，只保最后一帧。
-            for (displayID, layout) in layouts {
+            plan.transition = transitionParticipants
+            for layout in layouts.values {
                 for card in layout.cards {
                     guard let identity = state.slots.identity(at: card.slot) else { continue }
                     plan.visible.insert(identity)
@@ -1822,11 +1882,9 @@ final class AppCoordinator {
     }
 
     private func captureTargets() -> [CaptureTarget] {
-        let hidden = !state.phase.isVisible
+        let hidden = !state.phase.isVisible || directWorkbenchTarget != nil
         let plan = captureVisibilityPlan()
-        // 工作台里主区是真实窗口：只有两栏卡片需要实时画面（方案 §4.3、§14 空闲 CPU）。
-        if state.workbench.modeTransition.isTransitioning || state.mode == .workbench,
-           let presentation = workbenchPresentation {
+        if let presentation = workbenchPresentation {
             let scale = catalog.mapper.display(id: presentation.displayID)?.backingScale ?? 2
             return presentation.cards.compactMap { card in
                 let cellWidth = presentation.snapshot.contentRect(for: card.slot)?.width
@@ -1838,6 +1896,7 @@ final class AppCoordinator {
                                      visibility: visibility(for: card.identity, in: plan, hidden: hidden))
             }
         }
+        guard state.mode != .workbench, !state.workbench.modeTransition.isTransitioning else { return [] }
         return state.records.values.compactMap { record in
             guard let display = catalog.mapper.display(id: record.displayID) else { return nil }
             // 没有格子位置的卡片（overflow/刚新增）也要有目标条目：它按离屏处理只保最后一帧，
@@ -1852,14 +1911,14 @@ final class AppCoordinator {
         }
     }
 
-    /// 分档：隐藏 > 过渡参与者 > 可见 > 邻近预取 > 离屏（方案 §13.1 的固定顺序）。
+    /// 工作台只允许静态预览，总览按过渡、可见和离屏分档。
     private func visibility(for identity: WindowIdentity,
                             in plan: CaptureVisibilityPlan,
                             hidden: Bool) -> CaptureTargetVisibility {
         if hidden || plan.excluded.contains(identity) { return .paused }
         if plan.transition.contains(identity) { return .transition }
         if plan.visible.contains(identity) { return .visible }
-        if plan.prefetch.contains(identity) { return .prefetch }
+        if plan.snapshots.contains(identity) { return .snapshot }
         // 离屏：包括"这一轮没有格子位置"的新增窗口——它随时会被重新平铺进来，
         // 保留最后一帧比彻底不捕获更省（滚回来时不是黑帧）。
         return .offscreen
@@ -2615,6 +2674,12 @@ final class AppCoordinator {
             guard let self, self.state.phase.isVisible else { return }
             let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             if app?.bundleIdentifier == Bundle.main.bundleIdentifier { return }
+            if let clicked = self.dockClickAt, let app, app.bundleIdentifier != "com.apple.dock" {
+                self.dockClickAt = nil
+                if CACurrentMediaTime() - clicked < 0.45 {
+                    self.confirmWorkbenchInput(pid: app.processIdentifier, windowID: nil)
+                }
+            }
             log("focus", "应用激活 \(app?.bundleIdentifier ?? "?") pid=\(app?.processIdentifier ?? -1)"
                 + "（受控目标=\(self.state.phase.controlledTarget.map { "\($0.processID)/\($0.windowID)" } ?? "无")）")
             // 受控应用的激活可能是我们自己的动作，也可能是用户选中了它的兄弟窗口：
@@ -2775,6 +2840,7 @@ final class AppCoordinator {
         cancelDirectEntry()
         guard !isTerminationBegun else { return }
         isTerminationBegun = true
+        stopWorkbenchInput()
         selectionReviewTask?.cancel()
         selectionReviewTask = nil
         visualSyncScheduler.cancel()
