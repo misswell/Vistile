@@ -173,7 +173,7 @@ open -n -g -W --env VISTILE_P0_MODE=1 /Applications/Vistile.app
 
 **探针要跑在你已经授权过的那个包上。** 屏幕录制与辅助功能记在签名身份上：`/Applications/Vistile.app`（Developer ID + 公证）和仓库里 `build/Build/Products/Debug/Vistile.app`（Apple Development）在 TCC 看来是两个不同的 App，跑后者会再弹一次授权。所以正式验收只用上面这条命令；Debug 产物只在愿意重新授权的机器上用。
 
-同 Developer ID 的覆盖安装**不需要重新授权**（0.1.1→0.1.3、0.1.3→0.1.4、0.1.4→0.1.5 三轮实测：装完直接跑探针，没有再弹权限窗，P0-0 三轮回「屏幕录制=true，辅助功能=true」），所以升级版本不会逼用户再点一次权限。
+同一开发者签名的覆盖安装通常会保留已有权限。若应用内更新后仍显示旧版本、出现两个 Vistile 或提示权限异常，请先退出所有 Vistile 实例，用最新 [GitHub Release](https://github.com/misswell/Vistile/releases/latest) 的 DMG 覆盖「应用程序」中的旧版并重新打开，检查菜单栏是否显示「权限已就绪」。0.1.61 修复了更新脚本在 UTF-8 环境中意外回滚的问题；从旧版首次升级时，执行安装的仍是旧脚本。
 
 探针跑完自动退出（0.1.3 起；0.1.2 及更早的包会写完报告后挂住不退出，见 [Docs/Compatibility.md](Docs/Compatibility.md) §1），产物写在 `~/Desktop/Vistile Diagnostics/`：
 

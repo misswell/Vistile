@@ -495,7 +495,9 @@ final class UpdateInstaller: NSObject {
         try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o700)], ofItemAtPath: url.path)
     }
 
-    private static let replacementHelper = #"""
+    // macOS /bin/sh 在 UTF-8 环境下可能将紧随变量名的中文标点误读为变量名的一部分。
+    // Brace variables next to non-ASCII punctuation to avoid a fatal nounset error during relaunch.
+    static let replacementHelper = #"""
     #!/bin/sh
     set -u
     umask 077
@@ -577,14 +579,14 @@ final class UpdateInstaller: NSObject {
             log "旧版本已恢复。"
             return 0
         fi
-        log "恢复失败；旧版本仍保留在 $backup_app。"
+        log "恢复失败；旧版本仍保留在 ${backup_app}。"
         return 1
     }
     fail_update() {
         reason=$1
         log "更新失败：$reason"
         if [ "$backup_moved" -eq 1 ]; then
-            rollback || reason="$reason 自动回滚未完成，旧版本保留在 $backup_app。"
+            rollback || reason="$reason 自动回滚未完成，旧版本保留在 ${backup_app}。"
         fi
         write_failure "$reason" || log "无法写入失败结果文件：$result_file"
         exit 1
@@ -592,8 +594,9 @@ final class UpdateInstaller: NSObject {
     on_exit() {
         exit_code=$?
         if [ "$exit_code" -ne 0 ] && [ "$result_written" -eq 0 ]; then
+            log "更新 helper 异常退出（代码 ${exit_code}）。"
             [ "$backup_moved" -eq 1 ] && rollback || true
-            write_failure "更新 helper 异常退出（代码 $exit_code）。" || true
+            write_failure "更新 helper 异常退出（代码 ${exit_code}）。" || true
         fi
         cleanup
     }
@@ -641,7 +644,7 @@ final class UpdateInstaller: NSObject {
         launch_count=$((launch_count + 1))
     done
     [ -n "$new_pid" ] || fail_update "新版本未能在 20 秒内启动。"
-    log "新版本进程已启动（PID=$new_pid），继续观察 8 秒。"
+    log "新版本进程已启动（PID=${new_pid}），继续观察 8 秒。"
     /bin/sleep 8
     pid_runs_app "$new_pid" || fail_update "新版本进程启动后很快退出，已回滚。"
     log "新版本持续运行，删除旧版本备份。"

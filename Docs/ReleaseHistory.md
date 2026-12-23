@@ -1,5 +1,14 @@
 # Vistile
 
+## 0.1.61 (75) — 2026-12-23
+
+- 应用内更新在 UTF-8 环境启动新版本后，macOS `/bin/sh` 会把变量名后紧邻的中文标点误读为变量名的一部分。启动日志和失败提示先后触发未定义变量错误，导致回滚后新旧进程并存。已移走的新版进程无法通过系统权限预检。更新脚本现明确标出变量边界。
+  Under UTF-8, macOS `/bin/sh` could parse punctuation as part of a variable name. The launch log and failure notice both failed under nounset. Rollback left the new process running without its executable path, preventing permission checks. The helper now delimits these variables explicitly.
+- 回归入口为 `UpdatePresentationTests.testInstallerLaunchLogSurvivesUTF8ShellWithNounset` 和 `UpdateInstallerValidationTests`。隔离模拟覆盖中文、英文 UTF-8 和 C 环境。发版时仍需用包含修复的旧端发起真实升级，验证观察期结束后仅有一个新版进程、权限就绪且旧备份清理完成。
+  The update tests cover the launch log and package validation. Isolated simulations exercised Chinese and English UTF-8 and the C locale. A live upgrade must start from a build containing the corrected helper. Verify a single new process, retained permissions and backup cleanup after the observation interval.
+- 实测用带修复的签名过渡版 0.1.59 (73) 从菜单升级到 GitHub 正式版 0.1.60 (74)。8 秒观察结束后仅一个进程，备份清理成功。再覆盖安装本机签名的 0.1.61 (75)，两次都确认屏幕录制和辅助功能已授权、工作台双击放大还原及退出复位成功。未重置权限。旧版首次升级仍使用旧版脚本，必要时需手动覆盖安装 DMG。
+  A signed transition build labeled 0.1.59 (73) with the corrected helper updated through the menu to the published 0.1.60 (74). One process remained and the backup was removed after eight seconds. Both that upgrade and the subsequent local 0.1.61 (75) installation retained screen recording and accessibility access, with successful Workbench zoom, restore and exit. No permissions were reset. Earlier clients still run their own helper and may need a manual DMG installation.
+
 ## 0.1.60 (74) — 2026-12-23
 
 - 从 Dock 切回已就位的窗口应跳过遮罩和几何写入。固定主区保留小窗口，手调后仅纠正顶栏遮挡。用 `WorkbenchFocusTests`、`WorkbenchTests` 和 `TransitionSceneTests` 覆盖三种停靠选项、负坐标、边界容差及手调场景。

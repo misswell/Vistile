@@ -5,6 +5,30 @@ import Darwin
 
 @MainActor
 final class UpdatePresentationTests: XCTestCase {
+    func testInstallerLaunchLogSurvivesUTF8ShellWithNounset() throws {
+        let helper = UpdateInstaller.replacementHelper
+        XCTAssertNil(helper.range(of: #"\$[A-Za-z_][A-Za-z_0-9]*[^\x00-\x7F]"#, options: .regularExpression))
+        // 仅运行启动确认那一行，不替换或启动实际应用。
+        // Run only the launch confirmation, without replacing or launching an app.
+        let launchLog = try XCTUnwrap(helper.split(separator: "\n").first {
+            $0.trimmingCharacters(in: .whitespaces).hasPrefix("log \"新版本进程已启动")
+        })
+        for locale in ["zh_CN.UTF-8", "en_US.UTF-8", "C"] {
+            let shell = Process()
+            shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+            shell.environment = ["LC_ALL": locale]
+            shell.arguments = ["-uc", """
+                log() { message=$1; }
+                new_pid=12345
+                \(launchLog)
+                case "$message" in *"PID=12345）"*) exit 0 ;; *) exit 1 ;; esac
+                """]
+            try shell.run()
+            shell.waitUntilExit()
+            XCTAssertEqual(shell.terminationStatus, 0, locale)
+        }
+    }
+
     func testTerminationRequestIsDeferredPastTheCurrentMainActorTurn() {
         var ranInline = true
         let requested = expectation(description: "termination requested")
