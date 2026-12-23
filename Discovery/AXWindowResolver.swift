@@ -482,6 +482,19 @@ final class AXWindowResolver: @unchecked Sendable {
         return entries
     }
 
+    /// AXWindows 为空时，仅复核之前已绑定的窗口，避免误用同进程的另一个焦点窗口。
+    /// When AXWindows is empty, revalidate the bound window instead of guessing from app focus.
+    func recoveredWindow(pid: pid_t, element: AXUIElement, index: Int) async -> AXWindowEntry? {
+        await executor.submit(priority: .discovery, pid: pid) {
+            self.bound(element, .discovery)
+            guard self.string(element, kAXRoleAttribute) == kAXWindowRole,
+                  self.boolean(element, kAXMinimizedAttribute) != nil else { return nil }
+            let snapshot = self.snapshot(of: element, index: index)
+            guard !snapshot.isSheetLike, snapshot.frame != nil else { return nil }
+            return AXWindowEntry(snapshot: snapshot, element: element)
+        }
+    }
+
     func focusedWindow(pid: pid_t) async -> AXWindowEntry? {
         await executor.submit(pid: pid) {
             let app = self.applicationElement(pid: pid)

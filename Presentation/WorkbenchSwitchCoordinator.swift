@@ -639,6 +639,9 @@ final class WorkbenchSwitchCoordinator {
                 break
             }
             restoredFromMinimized = true
+            // AX 已确认解除；目录在 SC 仍报离屏时需要短时记住“正在恢复”，不能误判成其他 Space。
+            // AX confirmed the release; remember the short restore while SC may still report off screen.
+            catalog.noteMinimizeRelease(identity, element: element)
             // 解除成功就是一条已经发生的副作用：当场登记，之后任何提前返回都要把它收回去（方案 §6.4）。
             sideEffects.append(SideEffect(identity: identity, kind: .minimizeRelease))
             // 无请求的目录复核不会进入 reducer；部分应用也不发送恢复通知。
@@ -649,7 +652,7 @@ final class WorkbenchSwitchCoordinator {
             await catalog.refreshAndWait(reason: .windowEvent)
             // Dock 动画中，屏幕采集可能比 AX 晚一轮才把窗口标为可见。
             // Screen capture can lag behind AX while the Dock animation finishes.
-            for _ in 0..<3 {
+            for _ in 0..<8 {
                 guard let current = catalog.record(for: identity),
                       current.isMinimized || !current.allowsAutoFocus,
                       permit.isGranted, stillValid(context, token: context.transitionToken),

@@ -1,3 +1,4 @@
+import ApplicationServices
 import XCTest
 import VistileCore
 @testable import Vistile
@@ -28,6 +29,41 @@ final class CatalogGenerationTests: XCTestCase {
         source = nil
         permissions = nil
         super.tearDown()
+    }
+
+    func testRestoredWindowKeepsItsElementWhenIdenticalWindowsReorder() async throws {
+        final class Twins: CatalogAXSource, @unchecked Sendable {
+            let original = AXUIElementCreateApplication(710)
+            let other = AXUIElementCreateApplication(711)
+            var restored = false
+
+            func windows(pid: pid_t) async -> [AXWindowEntry] {
+                let elements = restored ? [other, original] : [original]
+                return elements.enumerated().map { index, element in
+                    AXWindowEntry(snapshot: AXWindowSnapshot(index: index, frame: FakeCatalogSource.frame(for: 0),
+                                                             title: "窗口 \(HostFixtures.identity(0).windowID)",
+                                                             isMinimized: !restored), element: element)
+                }
+            }
+        }
+        let twins = Twins()
+        let identity = HostFixtures.identity(0)
+        source.addWindows([0])
+        let directory = WindowCatalog(permissions: permissions, axSource: twins, contentSource: source,
+                                      displaySource: FakeDisplaySource(displays: [HostFixtures.display]))
+        await directory.refreshAndWait(reason: .shortcut)
+        XCTAssertTrue(try XCTUnwrap(directory.record(for: identity)).isMinimized)
+        twins.restored = true
+        await directory.refreshAndWait(reason: .windowEvent)
+        let record = try XCTUnwrap(directory.record(for: identity))
+        XCTAssertFalse(record.isMinimized)
+        XCTAssertEqual(record.confidence.resolvedAXIndex, 1)
+        XCTAssertTrue(CFEqual(try XCTUnwrap(directory.axEntry(for: record)).element, twins.original))
+
+        let cold = WindowCatalog(permissions: permissions, axSource: twins, contentSource: source,
+                                 displaySource: FakeDisplaySource(displays: [HostFixtures.display]))
+        await cold.refreshAndWait(reason: .shortcut)
+        XCTAssertTrue(try XCTUnwrap(cold.record(for: identity)).confidence.isAmbiguous)
     }
 
     private func request(_ generation: UInt64, _ reason: DiscoveryReason = .shortcut) -> DiscoveryRequest {

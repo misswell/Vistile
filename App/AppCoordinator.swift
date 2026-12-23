@@ -1762,7 +1762,8 @@ final class AppCoordinator {
         syncWorkbenchBackdrop(for: presentation, controller: controller)
     }
 
-    /// 壁纸底跟着工作台投影走：屏、frame、壁纸，以及"压在主窗口下一层"的层级。
+    /// 壁纸位于工作台窗口栈下方。
+    /// Keep the wallpaper below the workbench window stack.
     private func syncWorkbenchBackdrop(for presentation: WorkbenchPresentation,
                                         controller: WorkbenchWindowController) {
         guard let display = catalog.mapper.display(id: presentation.displayID) else {
@@ -1820,11 +1821,22 @@ final class AppCoordinator {
                                                 sessionEpoch: state.sessionEpoch,
                                                 strategy: settings.orderingStrategy)
         if backdropOrderingSignature != ordering || !backdrop.isVisible {
-            backdrop.orderFrontRegardless()
-            backdrop.orderBelow(windowNumber: mainWindowNumber)
+            // 切换到小窗口时，只置前目标和两栏，避免壁纸插到两个真实窗口之间。
+            // Raising the backdrop on a small-window switch would cover the previous window.
+            let sameStack = backdrop.isVisible
+                && backdropOrderingSignature?.displayID == ordering.displayID
+                && backdropOrderingSignature?.sessionEpoch == ordering.sessionEpoch
+                && backdropOrderingSignature?.strategy == ordering.strategy
+            let frame = state.transactions[mainRecord.identity]?.lastProvisionalFrame ?? mainRecord.frame
+            let fillsArea = WindowTransaction.framesClose(frame, presentation.snapshot.mainRect,
+                                                          tolerance: MainPlacementPolicy.containmentTolerance)
+            if !sameStack || fillsArea {
+                backdrop.orderFrontRegardless()
+                backdrop.orderBelow(windowNumber: mainWindowNumber)
+                backdropOrderingApplyCount += 1
+            }
             controller.raisePanels()
             backdropOrderingSignature = ordering
-            backdropOrderingApplyCount += 1
         }
         backdropIsOrderedBelowMain = true
         for (displayID, other) in workbenchBackdrops where displayID != presentation.displayID {

@@ -1,5 +1,12 @@
 # Vistile
 
+## 0.1.62-beta.1 (76) — 2026-12-23
+
+- 恢复最小化窗口时，复核已绑定的辅助功能元素，处理窗口列表暂时为空、同名窗口顺序变化和屏幕采集状态延迟。
+  Revalidate the bound accessibility element when restoring a minimized window, including empty window lists, reordered identical windows and delayed screen capture visibility.
+- 小窗口切换保留原有堆叠，铺满主区时仍调整壁纸位置。
+  Preserve the window stack when switching to smaller windows and reorder the backdrop for full-area windows.
+
 ## 0.1.61 (75) — 2026-12-23
 
 - 应用内更新在 UTF-8 环境启动新版本后，macOS `/bin/sh` 会把变量名后紧邻的中文标点误读为变量名的一部分。启动日志和失败提示先后触发未定义变量错误，导致回滚后新旧进程并存。已移走的新版进程无法通过系统权限预检。更新脚本现明确标出变量边界。

@@ -33,6 +33,8 @@ final class FakeCatalogSource: CatalogContentSource, CatalogAXSource, CatalogShe
     private var publishedResizable: [WindowIdentity: Bool] = [:]
     /// 置为 false 复现"这一代 AX 句柄读不到"。
     var publishesAX = true
+    /// AXWindows 为空时，用公开属性回退恢复的句柄（复现钉钉最小化时的空窗口表）。
+    var recoveredWindowReader: ((pid_t) -> AXWindowEntry?)?
     /// 接下来 N 轮查询整轮读不到 AX（复现实机捕捉权限成串短暂被拒），之后自动恢复。
     /// 以 `load()` 为轮起点：目录一轮查询固定先读内容再读各进程 AX，整轮一起坏才贴近真实形态。
     var axUnavailableRounds = 0
@@ -194,6 +196,10 @@ final class FakeCatalogSource: CatalogContentSource, CatalogAXSource, CatalogShe
                                                          isMovable: true,
                                                          isResizable: resizable),
                               element: element)]
+    }
+
+    func recoveredWindow(pid: pid_t, element: AXUIElement, index: Int) async -> AXWindowEntry? {
+        recoveredWindowReader?(pid)
     }
 
     private func isFilteredOut(_ identity: WindowIdentity) -> Bool {

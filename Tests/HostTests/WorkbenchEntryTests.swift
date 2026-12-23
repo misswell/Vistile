@@ -367,6 +367,7 @@ final class WorkbenchEntryTests: XCTestCase {
         let a = HostFixtures.identity(0), b = HostFixtures.identity(1)
         try overviewView().onAction?(.cardClicked(a))
         waitUntil(timeout: 5) { coordinator.state.mode == .workbench && !coordinator.transitionActivity.isActive }
+        let initialOrders = coordinator.backdropOrderingApplyCount
         for target in [b, a, b, a] {
             let slot = try XCTUnwrap(coordinator.state.workbench.slot(of: target))
             coordinator.dispatch(.railCardSelected(slot: slot, identity: target))
@@ -375,6 +376,8 @@ final class WorkbenchEntryTests: XCTestCase {
             }
             XCTAssertEqual(coordinator.state.workbench.placement.main, target)
             XCTAssertEqual(writer.totalWrites, 2)
+            XCTAssertEqual(coordinator.backdropOrderingApplyCount, initialOrders,
+                           "切换小窗口时，壁纸不能插到两个真实窗口之间")
             XCTAssertTrue(coordinator.backdropIsOrderedBelowMain)
         }
         XCTAssertEqual(Set(store.unfinished.map(\.identity)), [a, b])
@@ -396,6 +399,7 @@ final class WorkbenchEntryTests: XCTestCase {
         try waitForVisibleOverview()
         try overviewView().onAction?(.cardClicked(HostFixtures.identity(0)))
         waitUntil(timeout: 5) { coordinator.state.mode == .workbench && !coordinator.transitionActivity.isActive }
+        let initialOrders = coordinator.backdropOrderingApplyCount
         var samples: [Double] = []
         for index in 0..<6 {
             let target = HostFixtures.identity(index.isMultiple(of: 2) ? 1 : 0)
@@ -410,6 +414,8 @@ final class WorkbenchEntryTests: XCTestCase {
                 coordinator.state.workbench.placement.main == target && !coordinator.transitionActivity.isActive
             }
             XCTAssertEqual(coordinator.state.workbench.placement.main, target)
+            XCTAssertEqual(coordinator.backdropOrderingApplyCount, initialOrders + index + 1,
+                           "铺满主区时仍按新主窗口定位壁纸")
             samples.append((try XCTUnwrap(firstWriteAt) - started) * 1000)
         }
         writer.onWillWrite = nil
@@ -667,6 +673,82 @@ final class WorkbenchEntryTests: XCTestCase {
         XCTAssertEqual(coordinator.state.workbench.placement.main, b, "\(statuses)")
         XCTAssertEqual(writer.unminimizeAttempts, 1)
         XCTAssertFalse(writer.isMinimized(for: element))
+    }
+
+    func testMinimizedRailClickRecoversWhenAXWindowsIsEmpty() throws {
+        let coordinator = makeCoordinator()
+        coordinator.activateApplication = {}
+        coordinator.frontmostProcessID = { nil }
+        coordinator.toggleOverview()
+        try waitForVisibleOverview()
+        let a = HostFixtures.identity(0), b = HostFixtures.identity(1)
+        try overviewView().onAction?(.cardClicked(a))
+        waitUntil(timeout: 5) { coordinator.state.mode == .workbench && !coordinator.transitionActivity.isActive }
+        let element = try XCTUnwrap(catalogSource.element(for: b))
+        let slot = try XCTUnwrap(coordinator.state.workbench.slot(of: b))
+        writer.setMinimizedState(true, for: element)
+        catalogSource.onScreenReader = { $0 != b }
+
+        // 漏发最小化通知且 AXWindows 为空时，仍能从原窗口确认最小化状态。
+        // Recheck the bound element even with no notification and an empty AXWindows list.
+        catalogSource.publishesAX = false
+        catalogSource.recoveredWindowReader = { [weak catalogSource, weak writer] pid in
+            guard let catalogSource, let writer,
+                  pid == b.processID, let frame = catalogSource.frame(of: b) else { return nil }
+            return AXWindowEntry(snapshot: AXWindowSnapshot(index: 0,
+                                                            frame: frame,
+                                                            title: "窗口 \(b.windowID)",
+                                                            subrole: "AXStandardWindow",
+                                                            isMinimized: writer.isMinimized(for: element),
+                                                            isMovable: true,
+                                                            isResizable: true),
+                                 element: element)
+        }
+        coordinator.dispatch(.reconcileTick)
+        waitUntil(timeout: 5) {
+            coordinator.state.records[b]?.isMinimized == true
+                && coordinator.state.records[b]?.allowsAutoFocus == true
+        }
+
+        XCTAssertTrue(try XCTUnwrap(catalog.record(for: b)).isMinimized)
+        coordinator.dispatch(.railCardSelected(slot: slot, identity: b))
+        waitUntil(timeout: 5) {
+            coordinator.state.workbench.placement.main == b && !coordinator.state.workbench.mainSwitch.isBusy
+        }
+        XCTAssertEqual(coordinator.state.workbench.placement.main, b, "\(statuses)")
+        XCTAssertFalse(writer.isMinimized(for: element))
+        XCTAssertEqual(writer.unminimizeAttempts, 1)
+        XCTAssertNil(coordinator.state.workbench.recoveryRequired)
+    }
+
+    func testMinimizedRailClickSurvivesScreenCaptureLagAfterRelease() throws {
+        let coordinator = makeCoordinator()
+        coordinator.activateApplication = {}
+        coordinator.frontmostProcessID = { nil }
+        coordinator.toggleOverview()
+        try waitForVisibleOverview()
+        let a = HostFixtures.identity(0), b = HostFixtures.identity(1)
+        try overviewView().onAction?(.cardClicked(a))
+        waitUntil(timeout: 5) { coordinator.state.mode == .workbench && !coordinator.transitionActivity.isActive }
+        let element = try XCTUnwrap(catalogSource.element(for: b))
+        let slot = try XCTUnwrap(coordinator.state.workbench.slot(of: b))
+        writer.setMinimizedState(true, for: element)
+        coordinator.dispatch(.windowMinimized(b, true))
+        catalogSource.onScreenReader = { identity in identity == b ? false : true }
+        coordinator.dispatch(.reconcileTick)
+        waitUntil(timeout: 5) {
+            coordinator.state.records[b]?.isMinimized == true
+                && coordinator.state.records[b]?.allowsAutoFocus == true
+        }
+
+        coordinator.dispatch(.railCardSelected(slot: slot, identity: b))
+        waitUntil(timeout: 5) {
+            coordinator.state.workbench.placement.main == b && !coordinator.state.workbench.mainSwitch.isBusy
+        }
+        XCTAssertEqual(coordinator.state.workbench.placement.main, b, "\(statuses)")
+        XCTAssertFalse(writer.isMinimized(for: element))
+        XCTAssertEqual(writer.unminimizeAttempts, 1)
+        XCTAssertNil(coordinator.state.workbench.recoveryRequired)
     }
 
     func testMainMinimizedBeforeDeferredSwitchStartsStillResolvesReplacement() throws {

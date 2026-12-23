@@ -29,6 +29,13 @@ protocol CatalogContentSource {
 /// AX 句柄来源协议：生产用真实跨进程读取，测试注入固定句柄表。
 protocol CatalogAXSource: Sendable {
     func windows(pid: pid_t) async -> [AXWindowEntry]
+    /// 最小化窗口可能让 AXWindows 暂时为空（例如钉钉），用公开属性恢复一个句柄。
+    /// A minimized window can temporarily empty AXWindows (e.g. DingTalk); recover one handle from public attributes.
+    func recoveredWindow(pid: pid_t, element: AXUIElement, index: Int) async -> AXWindowEntry?
+}
+
+extension CatalogAXSource {
+    func recoveredWindow(pid: pid_t, element: AXUIElement, index: Int) async -> AXWindowEntry? { nil }
 }
 
 extension AXWindowResolver: CatalogAXSource {}
@@ -92,6 +99,10 @@ final class WindowCatalog {
     private var outstanding: [DiscoveryRequest] = []
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var generation: UInt64 = 0
+    /// Vistile 刚解除最小化、但 SC 仍可能报离屏的短时身份。
+    /// Identities Vistile just unminimized while ScreenCaptureKit may still report them off screen.
+    private var restoringMinimized: [WindowIdentity: (started: CFTimeInterval, element: AXUIElement)] = [:]
+    private static let minimizeRestoreWindow: CFTimeInterval = 2.0
     /// 捕获层与几何层需要的句柄表，只在同一次代次内有效。
     private(set) var scWindows: [UInt32: SCWindow] = [:]
     private(set) var axEntries: [pid_t: [AXWindowEntry]] = [:]
@@ -172,9 +183,26 @@ final class WindowCatalog {
     func noteMinimized(_ minimized: Bool, for identity: WindowIdentity) {
         guard var record = records[identity] else { return }
         record.isMinimized = minimized
-        if minimized { record.capture = .pausedMinimized }
-        else if record.capture == .pausedMinimized { record.capture = .idle }
+        if minimized {
+            record.capture = .pausedMinimized
+            restoringMinimized.removeValue(forKey: identity)
+        } else if record.capture == .pausedMinimized {
+            record.capture = .idle
+        }
         records[identity] = record
+    }
+
+    /// 解除最小化成功后，SC 的 isOnScreen 可能晚于 AX 换代；短暂记住“正在恢复”，避免被误判成其他 Space。
+    /// After a successful unminimize, SC's isOnScreen can lag AX; remember the short restore so it is not mistaken for another Space.
+    func noteMinimizeRelease(_ identity: WindowIdentity, element: AXUIElement) {
+        restoringMinimized[identity] = (CACurrentMediaTime(), element)
+        noteMinimized(false, for: identity)
+    }
+
+    private func pruneMinimizeRestores(now: CFTimeInterval) {
+        restoringMinimized = restoringMinimized.filter { identity, restore in
+            now - restore.started < Self.minimizeRestoreWindow && records[identity] != nil
+        }
     }
 
     // MARK: - 刷新
@@ -262,6 +290,7 @@ final class WindowCatalog {
         // 确定销毁的身份从目录消失并被记住；再次出现即撤销该结论。
         for identity in output.update.removals {
             records.removeValue(forKey: identity)
+            restoringMinimized.removeValue(forKey: identity)
             confirmedGone.insert(identity)
         }
         for record in output.update.upserts {
@@ -296,12 +325,28 @@ final class WindowCatalog {
 
     /// 并行读取各进程的 AX 窗口表。每个进程是独立的一道，执行器内部按 pid 串行、
     /// 道间并发且有上限；这里只负责把道喂满并按 pid 收齐。
-    private func readAX(processes pids: [pid_t]) async -> [pid_t: [AXWindowEntry]] {
-        guard !pids.isEmpty else { return [:] }
+    private func readAX(processes: [(pid_t, [CaptureWindowSnapshot])]) async -> [pid_t: [AXWindowEntry]] {
+        guard !processes.isEmpty else { return [:] }
         let source = axSource
         return await withTaskGroup(of: (pid_t, [AXWindowEntry]).self) { group in
-            for pid in pids {
-                group.addTask { (pid, await source.windows(pid: pid)) }
+            for (pid, snapshots) in processes {
+                let known = snapshots.compactMap { snapshot -> AXUIElement? in
+                    if let restore = restoringMinimized[snapshot.identity] { return restore.element }
+                    guard let record = records[snapshot.identity],
+                          record.isMinimized || !snapshot.isOnScreen else { return nil }
+                    return axEntry(for: record)?.element
+                }
+                group.addTask {
+                    var entries = await source.windows(pid: pid)
+                    if entries.isEmpty {
+                        for element in known {
+                            if let recovered = await source.recoveredWindow(pid: pid, element: element, index: entries.count) {
+                                entries.append(recovered)
+                            }
+                        }
+                    }
+                    return (pid, entries)
+                }
             }
             var gathered: [pid_t: [AXWindowEntry]] = [:]
             for await (pid, entries) in group { gathered[pid] = entries }
@@ -311,6 +356,7 @@ final class WindowCatalog {
 
     private func build(reason: DiscoveryReason, generationHint: UInt64? = nil) async -> CatalogResult {
         let nextGeneration = generationHint ?? (generation &+ 1)
+        pruneMinimizeRestores(now: CACurrentMediaTime())
         guard permissions.status.screenRecording else {
             onStatus?("screen recording permission missing")
             let degraded = permissionMissingOutput(generation: nextGeneration, reason: reason)
@@ -335,36 +381,53 @@ final class WindowCatalog {
             .sorted(by: { $0.key < $1.key })
             .map { ($0.key, $0.value.filter { isIncluded($0) }) }
             .filter { !$0.1.isEmpty }
-        var freshAX = await readAX(processes: eligibleByProcess.map(\.0))
+        let freshAX = await readAX(processes: eligibleByProcess)
+        var settledRestores: Set<WindowIdentity> = []
         for (pid, eligible) in eligibleByProcess {
             let entries = freshAX[pid] ?? []
-            freshAX[pid] = entries
-            let axSnapshots = entries.map(\.snapshot).filter { !$0.isSheetLike }
-            // 最小化后 SC 报离屏。只为已跟踪的卡片复核，并且必须匹配本轮已最小化的 AX 窗口。
-            // A minimized window goes off screen. Revalidate tracked cards against fresh minimized AX elements only.
-            let offScreen = eligible.filter { !$0.isOnScreen }
-            let confidence: [WindowIdentity: MatchConfidence]
-            if offScreen.isEmpty {
-                confidence = WindowMatcher.match(capture: eligible, ax: axSnapshots)
+            // 同名同位置的窗口可能在还原时交换 AX 数组下标。先核对本轮真实元素，再匹配剩余窗口。
+            // Revalidate the element, never the previous index, before matching the remaining windows.
+            var confidence: [WindowIdentity: MatchConfidence] = [:]
+            var claimed = Set<Int>()
+            for snapshot in eligible {
+                let id = snapshot.identity
+                let restoring = restoringMinimized[id]
+                guard let prior = restoring?.element ?? records[id].flatMap({ axEntry(for: $0)?.element }) else { continue }
+                let matches = entries.filter { !$0.snapshot.isSheetLike && CFEqual($0.element, prior) }
+                guard matches.count == 1, let current = matches.first?.snapshot,
+                      snapshot.isOnScreen || current.isMinimized || restoring != nil,
+                      claimed.insert(current.index).inserted else { continue }
+                confidence[id] = .unique(score: 1, axIndex: current.index)
+            }
+            let remaining = eligible.filter { confidence[$0.identity] == nil && restoringMinimized[$0.identity] == nil }
+            let available = entries.map(\.snapshot).filter { !$0.isSheetLike && !claimed.contains($0.index) }
+            let hidden = remaining.filter { !$0.isOnScreen }
+            if hidden.isEmpty {
+                confidence.merge(WindowMatcher.match(capture: remaining, ax: available)) { current, _ in current }
             } else {
-                let hidden = WindowMatcher.match(capture: offScreen, ax: axSnapshots.filter(\.isMinimized))
-                let visible = WindowMatcher.match(capture: eligible.filter(\.isOnScreen),
-                                                  ax: axSnapshots.filter { !$0.isMinimized })
-                confidence = visible.merging(hidden) { visible, _ in visible }
+                confidence.merge(WindowMatcher.match(capture: hidden, ax: available.filter(\.isMinimized))) { current, _ in current }
+                confidence.merge(WindowMatcher.match(capture: remaining.filter(\.isOnScreen),
+                                                     ax: available.filter { !$0.isMinimized })) { current, _ in current }
             }
 
             for snapshot in eligible {
                 let matched = confidence[snapshot.identity] ?? .unmatched
                 let entry = matched.resolvedAXIndex.flatMap { index in entries.first { $0.snapshot.index == index } }
-                guard snapshot.isOnScreen || entry?.snapshot.isMinimized == true else { continue }
+                let restoring = restoringMinimized[snapshot.identity] != nil && entry?.snapshot.isMinimized == false
+                if restoring && snapshot.isOnScreen { settledRestores.insert(snapshot.identity) }
+                guard snapshot.isOnScreen || entry?.snapshot.isMinimized == true || restoring else { continue }
                 output.append(makeRecord(snapshot: snapshot,
                                          ax: entry,
                                          confidence: matched,
                                          capturable: inputs.capturableIDs.contains(snapshot.identity.windowID),
                                          mapper: mapper,
-                                         generation: nextGeneration))
+                                         generation: nextGeneration,
+                                         restoringMinimized: restoring))
                 seen.insert(snapshot.identity)
             }
+        }
+        for identity in settledRestores {
+            restoringMinimized.removeValue(forKey: identity)
         }
 
         // 本轮未再出现的旧身份：只有"捕获列表也没有"才判为确定销毁。
@@ -441,7 +504,8 @@ final class WindowCatalog {
                             confidence: MatchConfidence,
                             capturable: Bool,
                             mapper: CoordinateMapper,
-                            generation: UInt64) -> WindowRecord {
+                            generation: UInt64,
+                            restoringMinimized: Bool = false) -> WindowRecord {
         let axSnapshot = entry?.snapshot
         let frame = axSnapshot?.frame ?? snapshot.frame
         let owner = mapper.ownerDisplay(of: frame) ?? mapper.primaryDisplay
@@ -453,6 +517,8 @@ final class WindowCatalog {
         } else if looksLikeNativeFullscreen(frame: frame, owner: owner, ax: axSnapshot) {
             restriction = .nativeFullscreen
         } else if axSnapshot?.isMinimized == true {
+            restriction = nil
+        } else if restoringMinimized {
             restriction = nil
         } else if !snapshot.isOnScreen {
             restriction = .otherSpace

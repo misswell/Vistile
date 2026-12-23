@@ -76,7 +76,7 @@ jobs:
           set -euo pipefail
           conf="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Support/Info.plist)"
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            [ "v${conf}" = "${RELEASE_TAG}" ] || {
+            [[ "$RELEASE_TAG" == "v${conf}" || ( "${RELEASE_TAG%.*}" == "v${conf}-beta" && "${RELEASE_TAG##*.}" =~ ^[1-9][0-9]*$ ) ]] || {
               echo "标签 ${RELEASE_TAG} 对不上 Support/Info.plist 的 ${conf}：先改版本号再打标签" >&2
               exit 1
             }
@@ -278,7 +278,7 @@ jobs:
           files: release/*.dmg
           fail_on_unmatched_files: true
           draft: false
-          # 按仓库所有者的发布约定创建正式补丁包；验收范围仍在发布说明中逐项披露。
-          # Publish stable patch packages as requested by the repository owner; disclose validation limits in the notes.
-          prerelease: false
-          make_latest: true
+          # Beta 标签不替换最新正式版。
+          # Keep beta builds out of the latest stable channel.
+          prerelease: ${{ contains(env.RELEASE_TAG, '-beta.') }}
+          make_latest: ${{ contains(env.RELEASE_TAG, '-beta.') && 'false' || 'true' }}

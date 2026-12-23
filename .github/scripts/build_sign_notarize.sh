@@ -72,7 +72,7 @@ if [ "$SKIP_SIGNING" = 1 ]; then
   # 自检用的标签（v9.9.9-dryrun 这类）故意允许对不上版本号：它只证明 runner 能编，不发布。
   log "未签名自检（SKIP_SIGNING=1）：跳过标签比对、签名与公证，产物不发"
 else
-  [ "v${version}" = "${RELEASE_TAG}" ] || {
+  [[ "$RELEASE_TAG" == "v${version}" || ( "${RELEASE_TAG%.*}" == "v${version}-beta" && "${RELEASE_TAG##*.}" =~ ^[1-9][0-9]*$ ) ]] || {
     echo "标签 ${RELEASE_TAG} 对不上产物里的 ${version}" >&2; exit 1; }
 
   log "签名 $app"
