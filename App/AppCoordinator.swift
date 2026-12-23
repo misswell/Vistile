@@ -147,7 +147,9 @@ final class AppCoordinator {
     private var hasWarnedTinyThumbnails = false
     private var lastOpenConditions: OpenConditions?
     private var observers: [NSObjectProtocol] = []
-    /// 分隔线拖动期间的外部写入节流（方案 §11.2）：15–20Hz 且一次在途；每个鼠标事件的预览不受它限制。
+    private let titleBarInput = WorkbenchTitleBarInput()
+    /// 分隔线拖动时只允许一次在途写入。慢应用降低写入频率，预览不受影响。
+    private var railMeasurement: (token: TransitionToken, start: CFTimeInterval)?
     private var railSizeWritePolicy = RailSizeWritePolicy()
     private var railSizeBeforeDrag: (topHeight: CGFloat?, sideWidth: CGFloat?)?
     /// 过渡动效等级决策（方案 §20.4）：基准来自系统减少动态效果与采集档位，连续卡顿观测再降级。
@@ -634,9 +636,10 @@ final class AppCoordinator {
         // 用户亲自表达意图的瞬间，在途的自动焦点跟随查询全部作废：
         // 查询发起于这次选择之前，晚到的结果不得反过来把主窗口再抢走。
         switch event {
-        case .railCardSelected, .overviewCardSelected, .currentWindowWorkbenchRequested,
+        case .toggleMainZoom, .railCardSelected, .overviewCardSelected, .currentWindowWorkbenchRequested,
              .returnToOverviewRequested, .escapePressed, .globalShortcut, .returnShortcut,
              .backgroundClicked, .quitRequested:
+            cancelMainRedock()
             clickConfirmation?.cancel()
             dockClickAt = nil
             selectionReviewTask?.cancel()
@@ -722,6 +725,29 @@ final class AppCoordinator {
     // English: Observe clicks only while the workbench is open. Unattributed activations still settle.
     private func startWorkbenchInput() {
         guard registersGlobalHotKey, workbenchMouseMonitor == nil else { return }
+        titleBarInput.target = { [weak self] in
+            guard let self, self.canFollowWorkbenchFocus, self.state.mode == .workbench,
+                  self.permissions.status.isComplete, self.railSizeBeforeDrag == nil,
+                  let main = self.state.workbench.placement.main,
+                  self.state.phase == .focused(target: main),
+                  self.frontmostProcessID() == main.processID,
+                  let record = self.state.records[main], record.allowsGeometryControl,
+                  let entry = self.catalog.axEntry(for: record) else { return nil }
+            return WorkbenchTitleBarInput.Target(session: self.state.sessionID, identity: main,
+                                                 element: entry.element, revision: self.state.workbench.layoutRevision,
+                                                 chrome: record.bundleID == "com.google.Chrome",
+                                                 knownFrames: [record.frame, self.state.transactions[main]?.lastProvisionalFrame,
+                                                               self.state.workbench.snapshot?.mainRect]
+                                                    .compactMap { $0 })
+        }
+        titleBarInput.toggle = { [weak self] target, frame in
+            guard let self, !self.isDraining,
+                  self.state.mainZoomPlan(for: target.identity, current: frame) != nil else { return false }
+            self.dispatch(.toggleMainZoom(target.identity, current: frame))
+            return self.state.workbench.armed?.staged.mainFrameWrite?.zoom != nil
+                || self.state.workbench.mainFrameWrite?.zoom != nil
+        }
+        titleBarInput.start()
         workbenchMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             guard let self, self.canFollowWorkbenchFocus, let cg = event.cgEvent else { return }
             self.clickConfirmation?.cancel()
@@ -735,12 +761,19 @@ final class AppCoordinator {
             let number = id == 0 ? UInt32(clamping: event.windowNumber) : id
             guard number > 0, let target = self.state.records.keys.first(where: {
                 $0.windowID == number && (pid <= 0 || $0.processID == pid)
-            }), target != self.state.workbench.placement.main || self.state.workbench.mainSwitch.isBusy else { return }
+            }) else { return }
+            if target == self.state.workbench.placement.main, !self.state.workbench.mainSwitch.isBusy {
+                self.focus.noteMainWindowPress(target)
+                return
+            }
             self.confirmWorkbenchInput(pid: target.processID, windowID: number)
         }
     }
 
     private func stopWorkbenchInput() {
+        titleBarInput.stop()
+        cancelMainRedock()
+        railMeasurement = nil
         if let monitor = workbenchMouseMonitor { NSEvent.removeMonitor(monitor) }
         workbenchMouseMonitor = nil
         clickConfirmation?.cancel()
@@ -984,6 +1017,11 @@ final class AppCoordinator {
                 state.workbench.sideWidthPreference = sizes.sideWidth
             }
         }
+        if case let .geometryWriteFinished(result) = event, let sample = railMeasurement,
+           sample.token == result.token {
+            railSizeWritePolicy.observe(duration: CACurrentMediaTime() - sample.start)
+            railMeasurement = nil
+        }
         var effects = SessionReducer.reduce(&state, event)
         if directEntrySelectionQueued, directWorkbenchTarget != nil,
            case .overview = state.phase, state.workbench.armed == nil,
@@ -1054,12 +1092,22 @@ final class AppCoordinator {
         }
         if state.mode == .workbench, state.phase == beforePhase,
            state.mode == beforeMode, state.workbench.modeTransition == beforeTransition,
-           previousDisplays == Set(state.displays.map(\.id)), onlyProjectionChanged {
+           previousDisplays == Set(state.displays.map(\.id)) {
+            // 缩放只改变主窗口。准备日志与放行写入时不重建两栏，读回后仍正常同步。
+            // Zoom leaves both rails intact. Sync after read-back, not on each journal step.
+            if effects.count == 1 {
+                switch (event, effects[0]) {
+                case (.toggleMainZoom, .prepareJournal) where state.workbench.armed?.staged.mainFrameWrite?.zoom != nil,
+                     (.journalPrepared, .settleMainFrame) where state.workbench.mainFrameWrite?.zoom != nil:
+                    return
+                default: break
+                }
+            }
             switch event {
-            case .railScrolled:
+            case .railScrolled where onlyProjectionChanged:
                 scheduleVisualSync(full: false)
                 return
-            case .workbenchRailSizePreview:
+            case .workbenchRailSizePreview where onlyProjectionChanged:
                 scheduleVisualSync(full: true)
                 return
             default: break
@@ -1140,6 +1188,7 @@ final class AppCoordinator {
         case .cardDragged: return "cardDragged"
         case .organizeRequested: return "organizeRequested"
         case .searchChanged: return "searchChanged"
+        case .toggleMainZoom: return "toggleMainZoom"
         case .mainWindowDisplaced: return "mainWindowDisplaced"
         case .catalogUpdated: return "catalogUpdated"
         case .catalogDiscoveryFailed: return "catalogDiscoveryFailed"
@@ -1433,15 +1482,25 @@ final class AppCoordinator {
                 log("workbench", "布局投影缺失，布局微调未发起")
                 break
             }
+            let pending = state.workbench.mainFrameWrite
+            let zoom = pending?.token == context.transitionToken ? pending?.zoom : nil
+            if railSizeBeforeDrag != nil, zoom == nil {
+                railMeasurement = (context.transitionToken, CACurrentMediaTime())
+            }
+            if let zoom, !state.policy.reduceMotion {
+                workbenchBackdrops[rects.displayID]?.animateZoom(
+                    from: catalog.mapper.cgToAppKit(zoom.before), to: catalog.mapper.cgToAppKit(zoom.target),
+                    duration: Double(zoom.durationMS) / 1000)
+            }
             switchCoordinator.settle(identity,
                                      targetFrame: targetFrame,
                                      displayID: rects.displayID,
                                      token: context.transitionToken,
-                                     mainRect: targetFrame,
-                                     topRailRect: .null,
-                                     sideRailRect: .null,
+                                     mainRect: zoom?.area ?? targetFrame,
+                                     topRailRect: zoom == nil ? .null : rects.topRailRect,
+                                     sideRailRect: zoom == nil ? .null : rects.sideRailRect,
                                      context: context,
-                                     animationMS: animationMS)
+                                     animationMS: animationMS, zoom: zoom)
 
         case let .setKeyboardFocus(focus):
             if focus == .overview, directWorkbenchTarget != nil { break }
@@ -1771,6 +1830,7 @@ final class AppCoordinator {
     }
 
     private func hideWorkbenchBackdrops() {
+        for backdrop in workbenchBackdrops.values { backdrop.cancelZoom() }
         backdropIsOrderedBelowMain = false
         backdropOrderingSignature = nil
         for task in backdropTasks.values { task.cancel() }
@@ -2393,6 +2453,8 @@ final class AppCoordinator {
         case let .railScrolled(rail, offset):
             dispatch(.railScrolled(rail: rail, offset: offset))
         case .railDividerDragBegan:
+            cancelMainRedock()
+            railMeasurement = nil
             railSizeBeforeDrag = (state.workbench.topHeightPreference, state.workbench.sideWidthPreference)
             railSizeWritePolicy.reset()
         case let .railDividerDragged(rail, value):
@@ -2422,6 +2484,19 @@ final class AppCoordinator {
             dispatch(.organizeRequested)
         case .returnToOverview:
             dispatch(.returnToOverviewRequested)
+        case .toggleMainZoom:
+            guard let main = state.workbench.placement.main, let record = state.records[main],
+                  record.allowsGeometryControl, let entry = catalog.axEntry(for: record) else {
+                present(.workbenchMainFrameFailed("当前窗口无法调整大小"))
+                return
+            }
+            let session = state.sessionID, epoch = state.sessionEpoch
+            Task { [weak self] in
+                guard let self, let frame = await self.focusReader.currentFrame(of: entry.element),
+                      self.isCurrentVisibleSession(session, epoch: epoch),
+                      self.state.mainZoomPlan(for: main, current: frame) != nil else { return }
+                self.dispatch(.toggleMainZoom(main, current: frame))
+            }
         case .toggleSide:
             let side = (workbenchPresentation?.side ?? state.workbench.side).toggled
             dispatch(.railSideChanged(side))
@@ -2516,12 +2591,14 @@ final class AppCoordinator {
                 if source == .user, self.state.mode == .workbench,
                    self.state.workbench.placement.main == record.identity,
                    !self.state.workbench.mainSwitch.isBusy,
-                   let snapshot = self.state.workbench.snapshot,
-                   MainPlacementPolicy.needsRedock(readBack: frame,
+                   let snapshot = self.state.workbench.snapshot {
+                    self.cancelMainRedock()
+                    if MainPlacementPolicy.needsRedock(readBack: frame,
                                                    mainRect: snapshot.layout.mainRect,
                                                    topRailRect: snapshot.layout.topRailRect,
                                                    sideRailRect: snapshot.layout.sideRailRect) {
-                    self.scheduleMainRedock()
+                        self.scheduleMainRedock()
+                    }
                 }
             }
         default:
@@ -2530,7 +2607,12 @@ final class AppCoordinator {
         return nil
     }
 
-    private var mainRedockWork: DispatchWorkItem?
+    private var mainRedockWork: Task<Void, Never>?
+
+    private func cancelMainRedock() {
+        mainRedockWork?.cancel()
+        mainRedockWork = nil
+    }
 
     /// 主窗口被拖出主区后的静默去抖：连续拖动会不断重排这个任务，
     /// 只有拖动停止一小段时间后才真正发起一次带回（尊重原尺寸的归位）。
@@ -2539,13 +2621,26 @@ final class AppCoordinator {
         let sessionID = state.sessionID
         let epoch = state.sessionEpoch
         let target = state.workbench.placement.main
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, self.isCurrentVisibleSession(sessionID, epoch: epoch),
-                  self.state.workbench.placement.main == target else { return }
+        let revision = state.workbench.layoutRevision
+        mainRedockWork = Task { [weak self] in
+            do {
+                repeat {
+                    try await Task.sleep(nanoseconds: 350_000_000)
+                } while NSEvent.pressedMouseButtons & 1 != 0
+            } catch { return }
+            guard let self, let target, self.isCurrentVisibleSession(sessionID, epoch: epoch),
+                  self.state.workbench.placement.main == target,
+                  let record = self.state.records[target], let ax = self.catalog.axEntry(for: record),
+                  let frame = await self.focusReader.currentFrame(of: ax.element), !Task.isCancelled,
+                  self.isCurrentVisibleSession(sessionID, epoch: epoch),
+                  self.state.workbench.placement.main == target,
+                  self.state.workbench.layoutRevision == revision,
+                  let layout = self.state.workbench.snapshot?.layout,
+                  MainPlacementPolicy.needsRedock(readBack: frame, mainRect: layout.mainRect,
+                                                  topRailRect: layout.topRailRect, sideRailRect: layout.sideRailRect)
+            else { return }
             self.dispatch(.mainWindowDisplaced)
         }
-        mainRedockWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
     /// 结构性变化合并成一次目录刷新，并且必须经过状态机：直接调目录会让 in-flight 记账出现两份（方案 §6.7）。

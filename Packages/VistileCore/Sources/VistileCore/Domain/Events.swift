@@ -86,6 +86,7 @@ public enum SessionEvent: Hashable, Sendable {
     /// English: The user dragged the main window out of the main area (or over a rail)
     /// and the drag has gone quiet; the host checks containment and debounces first.
     case mainWindowDisplaced
+    case toggleMainZoom(WindowIdentity, current: CGRect)
     /// AX 写入与读回结果必须回报给状态机，函数返回成功不等于到位（方案 §6 末）。
     case geometryWriteFinished(GeometryWriteResult)
     // MARK: 操作级日志（方案 §7.1）

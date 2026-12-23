@@ -363,7 +363,7 @@ final class WorkbenchSwitchCoordinator {
                 topRailRect: CGRect,
                 sideRailRect: CGRect,
                 context supplied: GeometryOperationContext? = nil,
-                animationMS: Int = 0) {
+                animationMS: Int = 0, zoom: WorkbenchZoom? = nil) {
         settleCounter += 1
         let context = supplied ?? scheduler.makeContext(token: token, kind: .settleLayout)
         let queuedAt = CACurrentMediaTime()
@@ -406,7 +406,7 @@ final class WorkbenchSwitchCoordinator {
                                                                                        context: context,
                                                                                        permit: permit,
                                                                                        activate: false,
-                                                                                       fallbackTarget: targetFrame)
+                                                                                       fallbackTarget: targetFrame, zoom: zoom)
                                                  if placement.step.isFailure {
                                                      // 布局微调失败不走交换补偿：这里单独把解除过的最小化收回去。
                                                      await self.undoMinimizeRelease(identity: identity,
@@ -580,6 +580,16 @@ final class WorkbenchSwitchCoordinator {
         }
     }
 
+    // 只有本次缩放已持久化的精确快照可复用。即使差一个点也要按实读更新。
+    // Reuse only an exact, committed zoom snapshot. Persist even a one-point discrepancy.
+    static func matchesZoomSnapshot(_ entry: WindowTransaction, operationID: UUID,
+                                    before: CGRect, planned: CGRect, displayID: UInt32) -> Bool {
+        entry.state == .mutationPlanned && !entry.hasSpeculativeOriginal
+            && entry.operationID == operationID && entry.operationBeforeFrame == before
+            && entry.operationBeforeDisplayID == displayID && entry.plannedDisplayID == displayID
+            && entry.plannedFrame == planned
+    }
+
     /// 把真实窗口送到主区（或 A 的落点）。方式由 `MainPlacementPolicy` 算，这里只执行算出来的那条路径。
     ///
     /// 关键约束：
@@ -593,7 +603,7 @@ final class WorkbenchSwitchCoordinator {
                            context: GeometryOperationContext,
                            permit: GeometryWritePermit,
                            activate: Bool,
-                           fallbackTarget: CGRect) async -> PlacementResult {
+                           fallbackTarget: CGRect, zoom: WorkbenchZoom? = nil) async -> PlacementResult {
         guard permissions.status.isComplete else {
             return .refused("权限已收回，未写入窗口几何")
         }
@@ -679,11 +689,21 @@ final class WorkbenchSwitchCoordinator {
             }
         }
 
-        let decision = MainPlacementPolicy.decide(mainRect: mainRect,
+        let decision: MainPlacementDecision
+        if let zoom {
+            guard resizable, zoom.area == mainRect, zoom.target == fallbackTarget,
+                  WindowTransaction.framesClose(before, zoom.before, tolerance: 2),
+                  MainPlacementPolicy.verify(readBack: zoom.target, mainRect: mainRect,
+                                             topRailRect: topRailRect, sideRailRect: sideRailRect).isAccepted
+            else { return .refused("窗口或工作台布局已改变，取消缩放") }
+            decision = .resizeAndMove(target: zoom.target)
+        } else {
+            decision = MainPlacementPolicy.decide(mainRect: mainRect,
                                                   currentFrame: before,
                                                   isMovable: movable,
                                                   isResizable: resizable,
                                                   docking: mainAreaDocking)
+        }
         guard let planned = decision.targetFrame else {
             // 放不下：不宣布进入主区，A 与两栏保持不动（方案 §9.1）。
             await undoMinimizeRelease(identity: identity, context: context,
@@ -699,12 +719,17 @@ final class WorkbenchSwitchCoordinator {
         if correctedOriginal {
             extraMutations.append(.correctOriginal(identity, frame: before, displayID: record.displayID))
         }
-        let recorded = await updateJournal(context: context,
-                                          identity: identity,
-                                          mutation: .upsert(entry.markingOperationBefore(frame: before,
-                                                                                         displayID: record.displayID,
-                                                                                         operationID: context.operationID)),
-                                          additional: extraMutations)
+        let recorded: Bool
+        if zoom != nil, Self.matchesZoomSnapshot(entry, operationID: context.operationID,
+                                                 before: before, planned: planned, displayID: record.displayID),
+           store.entry(for: identity) == entry {
+            recorded = true
+        } else {
+            let snapshot = entry.markingOperationBefore(frame: before, displayID: record.displayID,
+                                                        operationID: context.operationID)
+            recorded = await updateJournal(context: context, identity: identity, mutation: .upsert(snapshot),
+                                           additional: extraMutations)
+        }
         guard recorded else {
             // 纠正与操作前快照是同一批：落盘失败＝基准不可信，一次 AX 写入都不许发生（方案 §7.3）。
             let reason = correctedOriginal
@@ -727,7 +752,7 @@ final class WorkbenchSwitchCoordinator {
             constrainedFits.removeAll()
         }
         let cachedFit = constrainedFits[identity]
-        let reusesFit = mainAreaDocking == .fixed && cachedFit?.area == mainRect
+        let reusesFit = zoom == nil && mainAreaDocking == .fixed && cachedFit?.area == mainRect
             && cachedFit?.frame == before && entry.lastProvisionalFrame == before
         let unchangedSize = AXWindowResolver.sameSize(before.size, planned.size)
         guard permit.isGranted, !shouldPreserveExternalFocus(context.transitionToken) else {
@@ -747,7 +772,7 @@ final class WorkbenchSwitchCoordinator {
         }
         constrainedFits.removeValue(forKey: identity)
         let started = CACurrentMediaTime()
-        focus.beginProgrammaticWrite(identity)
+        focus.beginWorkbenchWrite(identity, from: before, to: planned)
         let write: GeometryWriteReport
         if decision.writesSize && !unchangedSize {
             write = await writer.apply(frame: planned, element: ax.element, permit: permit)
@@ -767,7 +792,7 @@ final class WorkbenchSwitchCoordinator {
             }
             write = positionWrite
         }
-        focus.endProgrammaticWrite(identity, frame: write.displayFrame)
+        focus.endWorkbenchWrite(identity, actual: write.readBack)
         metrics.measure("工作台:几何写入",
                         milliseconds: (CACurrentMediaTime() - started) * 1000,
                         context: write.outcome.message)
@@ -829,7 +854,7 @@ final class WorkbenchSwitchCoordinator {
                                                  element: ax.element, permit: permit) {
                 return PlacementResult(step: refusal, geometry: write.outcome)
             }
-            if mainAreaDocking == .fixed, write.didWriteSize, case .constrained = write.outcome,
+            if zoom == nil, mainAreaDocking == .fixed, write.didWriteSize, case .constrained = write.outcome,
                !AXWindowResolver.sameSize(frame.size, planned.size) {
                 constrainedFits[identity] = (mainRect, frame)
             }

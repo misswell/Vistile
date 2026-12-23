@@ -25,6 +25,7 @@ final class WorkbenchWindowController {
         case organize
         case returnToOverview
         case toggleSide
+        case toggleMainZoom
         case searchFocus(Bool)
         case search(String)
     }
@@ -285,6 +286,7 @@ final class WorkbenchWindowController {
         switch action {
         case .returnToOverview: onAction?(.returnToOverview)
         case .toggleSide: onAction?(.toggleSide)
+        case .toggleMainZoom: onAction?(.toggleMainZoom)
         case .organize: onAction?(.organize)
         case let .searchFocus(focused): onAction?(.searchFocus(focused))
         case let .search(query): onAction?(.search(query))

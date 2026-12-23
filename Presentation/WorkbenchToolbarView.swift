@@ -9,6 +9,7 @@ final class WorkbenchToolbarView: NSView, NSSearchFieldDelegate {
     enum Action {
         case returnToOverview
         case toggleSide
+        case toggleMainZoom
         /// 「更多」菜单里的「整理预览栏」：唯一会重排轨道的动作（方案 §4.4、§6.2）。
         case organize
         case searchFocus(Bool)
@@ -78,7 +79,7 @@ final class WorkbenchToolbarView: NSView, NSSearchFieldDelegate {
         moreButton.controlSize = .small
         moreButton.target = self
         moreButton.action = #selector(showMoreMenu)
-        moreButton.toolTip = "整理预览栏等轨道操作"
+        moreButton.toolTip = "整理预览栏或缩放主窗口"
         addSubview(moreButton)
 
         let organizeItem = NSMenuItem(title: "整理预览栏",
@@ -88,6 +89,9 @@ final class WorkbenchToolbarView: NSView, NSSearchFieldDelegate {
         organizeItem.toolTip = "把卡片收拢排序：固定的应用优先占顶栏，其余按总览顺序"
         moreMenu.autoenablesItems = false
         moreMenu.addItem(organizeItem)
+        let zoomItem = NSMenuItem(title: "铺满主区或还原", action: #selector(toggleMainZoom), keyEquivalent: "")
+        zoomItem.target = self
+        moreMenu.addItem(zoomItem)
 
         searchField.placeholderString = "搜索窗口"
         searchField.controlSize = .small
@@ -131,6 +135,7 @@ final class WorkbenchToolbarView: NSView, NSSearchFieldDelegate {
     // MARK: - 动作
 
     @objc private func returnToOverview() { onAction?(.returnToOverview) }
+    @objc private func toggleMainZoom() { onAction?(.toggleMainZoom) }
     @objc private func toggleSide() { onAction?(.toggleSide) }
     @objc private func showMoreMenu() {
         moreMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: moreButton)

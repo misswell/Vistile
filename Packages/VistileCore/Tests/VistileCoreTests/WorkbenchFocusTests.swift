@@ -694,3 +694,84 @@ final class WorkbenchFocusTests: XCTestCase {
         XCTAssertEqual(state.workbench.placement.main, records[0].identity)
     }
 }
+
+extension WorkbenchFocusTests {
+    func testZoomRoundTripHonorsManualFrameAndPreservesSessionOriginal() throws {
+        for docking in MainAreaDocking.allCases {
+            var (state, records) = try entered()
+            state.policy.mainAreaDocking = docking
+            let main = records[0].identity
+            let original = try XCTUnwrap(state.transactions[main]?.originalFrame)
+            let area = try XCTUnwrap(state.workbench.snapshot?.mainRect)
+            let manual = area.insetBy(dx: 110, dy: 80).offsetBy(dx: 40, dy: -12)
+            for (from, to) in [(manual, area), (area, manual)] {
+                let effects = Fixtures.dispatch(&state, .toggleMainZoom(main, current: from))
+                XCTAssertFalse(effects.contains { if case .settleMainFrame = $0 { return true }; return false })
+                let prepared = try request(effects)
+                XCTAssertNil(state.workbench.mainFrameWrite)
+                let released = release(&state, prepared)
+                XCTAssertEqual(released.count, 1, "Zoom must not rebuild the unchanged rail layout")
+                let targets = released.compactMap { effect -> CGRect? in
+                    if case let .settleMainFrame(_, frame, _, _) = effect { return frame }
+                    return nil
+                }
+                XCTAssertEqual(targets, [to])
+                XCTAssertNil(state.mainZoomPlan(for: main, current: from))
+                let context = prepared.context
+                _ = Fixtures.dispatch(&state, .geometryWriteFinished(.init(identity: main,
+                    token: context.transitionToken, operationID: context.operationID,
+                    targetFrame: to, displayID: 1, outcome: .exact(readBack: to), context: context)))
+                XCTAssertEqual(state.transactions[main]?.originalFrame, original)
+                XCTAssertNil(state.transactions[main]?.userOverrideFrame)
+            }
+            state.workbench.resetForHiddenSession()
+            XCTAssertTrue(state.workbench.zoomMemory.isEmpty)
+        }
+    }
+
+    func testZoomOnlyTargetsActiveResizableMainAndLearnsConstrainedResult() throws {
+        var (state, records) = try entered()
+        let main = records[0].identity
+        let area = try XCTUnwrap(state.workbench.snapshot?.mainRect)
+        let small = area.insetBy(dx: 100, dy: 80)
+        XCTAssertNil(state.mainZoomPlan(for: records[1].identity, current: small))
+        state.records[main]?.isResizable = false
+        XCTAssertNil(state.mainZoomPlan(for: main, current: small))
+        state.records[main]?.isResizable = true
+        let prepared = try request(Fixtures.dispatch(&state, .toggleMainZoom(main, current: small)))
+        _ = release(&state, prepared)
+        let fit = area.insetBy(dx: 12, dy: 6)
+        let context = prepared.context
+        _ = Fixtures.dispatch(&state, .geometryWriteFinished(.init(identity: main, token: context.transitionToken,
+            operationID: context.operationID, targetFrame: area, displayID: 1,
+            outcome: .constrained(readBack: fit), context: context)))
+        XCTAssertEqual(state.mainZoomPlan(for: main, current: fit)?.target, small)
+        XCTAssertEqual(state.mainZoomPlan(for: main, current: small.offsetBy(dx: 10, dy: 0))?.target, area)
+    }
+
+    func testManualResizeReplacesZoomMemoryWithoutChangingOriginal() throws {
+        var (state, records) = try entered()
+        let main = records[0].identity
+        let original = try XCTUnwrap(state.transactions[main]?.originalFrame)
+        let area = try XCTUnwrap(state.workbench.snapshot?.mainRect)
+        let manual = area.insetBy(dx: 100, dy: 55)
+        _ = Fixtures.dispatch(&state, .windowGeometryChangedExternally(main, manual, source: .user))
+        _ = Fixtures.dispatch(&state, .windowGeometryChangedExternally(main, area, source: .programmatic))
+        XCTAssertEqual(state.mainZoomPlan(for: main, current: area)?.target, manual)
+        XCTAssertEqual(state.transactions[main]?.originalFrame, original)
+        XCTAssertEqual(state.transactions[main]?.userOverrideFrame, manual)
+    }
+
+    func testZoomFallbackAndResizedWorkspaceNeverCoverRails() throws {
+        let area = CGRect(x: -1390, y: 75, width: 1100, height: 700)
+        let fallback = try XCTUnwrap(WorkbenchZoom.plan(current: area, area: area,
+            previous: nil, original: area, minimum: .zero))
+        XCTAssertEqual(fallback.target, area.insetBy(dx: 110, dy: 70))
+        let saved = WorkbenchZoomMemory(area: area, resting: fallback.target, maximized: area)
+        let shifted = area.offsetBy(dx: 340, dy: 150)
+        let restored = try XCTUnwrap(WorkbenchZoom.plan(current: shifted, area: shifted,
+            previous: saved, original: nil, minimum: CGSize(width: 920, height: 630)))
+        XCTAssertTrue(shifted.contains(restored.target))
+        XCTAssertEqual(restored.target.size, CGSize(width: 920, height: 630))
+    }
+}

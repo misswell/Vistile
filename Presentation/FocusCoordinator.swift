@@ -48,6 +48,7 @@ final class FocusCoordinator {
     private var busy: Set<WindowIdentity> = []
     private var writing: Set<WindowIdentity> = []
     private var lastWritten: [WindowIdentity: (frame: CGRect, at: TimeInterval)] = [:]
+    private var workbenchFeedback = GeometryFeedback(attributionWindow: FocusCoordinator.attributionWindow)
 
     private enum Direction { case expand, collapse }
 
@@ -415,6 +416,20 @@ final class FocusCoordinator {
         lastWritten[identity] = (frame, CACurrentMediaTime())
     }
 
+    /// 工作台交换按窗口记录起点、目标与实际读回，处理异步落位产生的中间帧。
+    func noteMainWindowPress(_ identity: WindowIdentity) {
+        workbenchFeedback.userPressed(identity)
+        if !writing.contains(identity) { lastWritten.removeValue(forKey: identity) }
+    }
+
+    func beginWorkbenchWrite(_ identity: WindowIdentity, from: CGRect, to: CGRect) {
+        workbenchFeedback.begin(identity, from: from, to: to, at: CACurrentMediaTime())
+    }
+
+    func endWorkbenchWrite(_ identity: WindowIdentity, actual: CGRect?) {
+        workbenchFeedback.end(identity, actual: actual, at: CACurrentMediaTime())
+    }
+
     /// 工作台交换的「前景确认」步骤读回的事实。只用公开激活 + AX Raise + 读回，
     /// 与展开路径完全同一条实现（含同应用兄弟窗口的读回判定）。
     struct ActivationFacts: Equatable {
@@ -472,16 +487,21 @@ final class FocusCoordinator {
 
     /// 写后归因表按窗口累积，空闲时必须回收（方案 §14 内存）。
     func pruneIdleChannels() {
+        workbenchFeedback.prune(at: CACurrentMediaTime())
         for identity in Array(lastWritten.keys) where !busy.contains(identity) {
             lastWritten[identity] = nil
         }
     }
 
-    /// AX 通知的几何变化归因：写入中 = 程序；写后短窗口内读回对得上 = 程序；对不上 = 不确定。
+    /// AX 通知的几何变化归因：程序写入/预期中间帧 = 程序；短窗内对不上 = 不确定；其余沿用既有规则。
     func changeSource(for identity: WindowIdentity, observed frame: CGRect) -> GeometryChangeSource {
+        let now = CACurrentMediaTime()
+        if let source = workbenchFeedback.attribution(for: identity, observed: frame, at: now) {
+            return source
+        }
         if writing.contains(identity) { return .programmatic }
         guard let last = lastWritten[identity] else { return .user }
-        guard CACurrentMediaTime() - last.at < Self.attributionWindow else { return .user }
+        guard now - last.at < Self.attributionWindow else { return .user }
         return WindowTransaction.framesClose(frame, last.frame, tolerance: 2) ? .programmatic : .uncertain
     }
 

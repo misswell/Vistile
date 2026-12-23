@@ -38,6 +38,43 @@ struct WorkbenchBackdropRequestToken: Hashable, Sendable {
 final class WorkbenchBackdropWindow: NSWindow {
     private let imageLayer = CALayer()
     private let dimLayer = CALayer()
+    private let zoomLayer = CALayer()
+
+    /// 只在真实主窗下方绘制短暂的圆角底板，不占用前台或额外抓帧。
+    /// Animate a non-interactive surface beneath the window without capturing another frame.
+    func animateZoom(from: CGRect, to: CGRect, duration: TimeInterval) {
+        guard let root = contentView?.layer, isVisible, duration > 0 else { return }
+        let layer = zoomLayer
+        let visual = layer.animation(forKey: "workbench.zoom") == nil ? nil : layer.presentation()?.frame
+        let start = visual ?? from.offsetBy(dx: -frame.minX, dy: -frame.minY)
+        let end = to.offsetBy(dx: -frame.minX, dy: -frame.minY)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if layer.superlayer == nil { root.addSublayer(layer) }
+        layer.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.72).cgColor
+        layer.cornerRadius = 12
+        layer.cornerCurve = .continuous
+        layer.frame = end
+        layer.opacity = 0
+        let position = CABasicAnimation(keyPath: "position")
+        position.fromValue = CGPoint(x: start.midX, y: start.midY)
+        position.toValue = layer.position
+        let size = CABasicAnimation(keyPath: "bounds.size")
+        size.fromValue = start.size
+        size.toValue = end.size
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [0.7, 0.7, 0]
+        fade.keyTimes = [0, 0.7, 1]
+        let group = CAAnimationGroup()
+        group.animations = [position, size, fade]
+        group.duration = duration
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(group, forKey: "workbench.zoom")
+    }
+
+    func cancelZoom() { zoomLayer.removeAllAnimations() }
+
     private let rasterizeWallpaper: (NSImage) -> CGImage?
     private var currentRequestContext: WorkbenchBackdropRequestContext?
     private var requestGeneration: UInt64 = 0

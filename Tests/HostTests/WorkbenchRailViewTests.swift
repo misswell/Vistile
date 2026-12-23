@@ -586,13 +586,16 @@ final class WorkbenchRailViewTests: XCTestCase {
                                 "工具区该点必须命中「更多」按钮，不能被卡片或空白吃掉")
         XCTAssertEqual(hit.title, "更多")
 
-        XCTAssertEqual(toolbar.moreMenu.items.map(\.title), ["整理预览栏"],
+        XCTAssertEqual(toolbar.moreMenu.items.map(\.title), ["整理预览栏", "铺满主区或还原"],
                        "整理是唯一会重排轨道的动作，放在「更多」里（方案 §4.4）")
         toolbar.moreMenu.performActionForItem(at: 0)
         XCTAssertEqual(actions.count, 1, "一次菜单点击只能产生一个动作：\(actions)")
         guard case .organize = actions.first else {
             return XCTFail("整理菜单项必须走 organize 动作：\(actions)")
         }
+        toolbar.moreMenu.performActionForItem(at: 1)
+        XCTAssertEqual(actions.count, 2)
+        guard case .toggleMainZoom = actions.last else { return XCTFail("主区缩放动作未送达") }
     }
 
     // MARK: - M3d 边缘自动滚动（方案 §6.2；H09 拖动路径）

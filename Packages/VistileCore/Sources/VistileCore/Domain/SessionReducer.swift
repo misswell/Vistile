@@ -292,6 +292,13 @@ public enum SessionReducer {
             guard source.recordsUserOverride,
                   var transaction = state.transactions[identity],
                   transaction.state.requiresRestore else { return [] }
+            if state.mode == .workbench, state.workbench.placement.main == identity,
+               let area = state.workbench.snapshot?.mainRect, area.contains(frame),
+               frame.width > 0, frame.height > 0,
+               !WindowTransaction.framesClose(area, frame, tolerance: 2) {
+                state.workbench.zoomMemory[identity] = WorkbenchZoomMemory(
+                    area: area, resting: frame, maximized: nil)
+            }
             transaction = transaction.withUserOverride(frame)
             state.transactions[identity] = transaction
             // state 改了但 journal 没同步，恢复执行器就读不到用户尺寸（方案 §6.5）。

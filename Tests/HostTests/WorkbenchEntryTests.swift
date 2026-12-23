@@ -303,6 +303,61 @@ final class WorkbenchEntryTests: XCTestCase {
                       "写过的窗口必须留下待恢复事务，退出时才能还原")
     }
 
+    func testZoomSnapshotMustMatchCommittedOperationAndExactLiveFrame() {
+        let operation = UUID()
+        let area = CGRect(x: -1852, y: 59, width: 1662, height: 903)
+        let small = area.insetBy(dx: 100, dy: 80)
+        var entry = WindowTransaction(sessionID: UUID(), identity: HostFixtures.identity(0), bundleID: nil,
+                                      originalFrame: small, originalDisplayID: 2)
+            .markingPlanned(frame: area, displayID: 2)
+            .markingOperationBefore(frame: small, displayID: 2, operationID: operation)
+        func matches() -> Bool {
+            WorkbenchSwitchCoordinator.matchesZoomSnapshot(entry, operationID: operation, before: small,
+                                                           planned: area, displayID: 2)
+        }
+        XCTAssertFalse(matches())
+        entry.lastProvisionalFrame = small
+        XCTAssertTrue(matches())
+        entry.operationBeforeFrame = small.offsetBy(dx: 1, dy: 0)
+        XCTAssertFalse(matches())
+        entry.operationBeforeFrame = small
+        entry.plannedDisplayID = 1
+        XCTAssertFalse(matches())
+        entry.plannedDisplayID = 2
+        entry.operationID = UUID()
+        XCTAssertFalse(matches())
+    }
+
+    func testTitleZoomWritesOnlyMainThenManualFrameAndRestoresOnExit() throws {
+        let coordinator = makeCoordinator()
+        coordinator.activateApplication = {}
+        coordinator.frontmostProcessID = { nil }
+        coordinator.toggleOverview()
+        try waitForVisibleOverview()
+        let main = HostFixtures.identity(0)
+        let element = try XCTUnwrap(catalogSource.element(for: main))
+        try overviewView().onAction?(.cardClicked(main))
+        waitUntil(timeout: 5) { coordinator.state.mode == .workbench && !coordinator.transitionActivity.isActive }
+        let area = try XCTUnwrap(coordinator.state.workbench.snapshot?.mainRect)
+        let small = area.insetBy(dx: 90, dy: 60).offsetBy(dx: 30, dy: -12)
+        writer.setInitialFrame(small, for: element)
+        coordinator.dispatch(.windowGeometryChangedExternally(main, small, source: .user))
+        XCTAssertEqual(coordinator.state.transactions[main]?.userOverrideFrame, small)
+        let count = writer.writtenFrames.count
+        for current in [small, area] {
+            coordinator.dispatch(.toggleMainZoom(main, current: current))
+            waitUntil(timeout: 5) {
+                coordinator.state.workbench.armed == nil && coordinator.state.workbench.mainFrameWrite == nil
+            }
+        }
+        XCTAssertEqual(Array(writer.writtenFrames.dropFirst(count)), [area, small])
+        XCTAssertEqual(store.entry(for: main)?.originalFrame, FakeCatalogSource.frame(for: 0))
+        coordinator.hideNow()
+        waitUntil(timeout: 5) { coordinator.state.phase == .hidden }
+        XCTAssertEqual(writer.writtenFrames.last, FakeCatalogSource.frame(for: 0))
+        XCTAssertTrue(store.unfinished.isEmpty)
+    }
+
     func testFixedWorkbenchReusesBothWindowsAndRestoresOriginalsOnExit() throws {
         let coordinator = makeCoordinator()
         coordinator.activateApplication = {}

@@ -159,7 +159,10 @@ final class RecoveryCoordinator {
         let fallback = mapper.primaryDisplay.flatMap { primary in
             primary.id == entry.originalDisplayID ? nil : primary
         } ?? mapper.displays.first(where: { $0.id != entry.originalDisplayID })
-        return RestorePlanner.plan(entry: entry,
+        // 关闭保留选项时，手动尺寸只属于工作台，不应覆盖退出落点。仍由恢复判据保护外部移动。
+        // Keep manual workbench sizes separate from the exit destination unless preservation is enabled.
+        let destinationEntry = settings.preserveUserGeometry ? entry : entry.withUserOverride(nil)
+        return RestorePlanner.plan(entry: destinationEntry,
                                    originalDisplayIsLive: original != nil,
                                    originalVisibleFrame: original?.visibleFrame,
                                    fallbackVisibleFrame: fallback?.visibleFrame,

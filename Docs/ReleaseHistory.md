@@ -1,5 +1,14 @@
 # Vistile
 
+## 0.1.59 (73) — 2026-12-23
+
+- 工作台默认固定主区，切换时复用已确认的窗口位置和静态预览。双击主窗标题栏空白处在主区和上次手调尺寸之间切换。退出时按恢复偏好处理，不让会话内的缩放记忆覆盖原始位置。
+  Workbench defaults to fixed placement and reuses verified frames and static previews. Double-clicking empty title-bar space toggles between the main area and the last manual frame. Session recovery remains independent of zoom memory.
+- 回归时在两块屏幕分别连续双击 Chrome 新建标签按钮右侧空白处，覆盖曾触发系统放大的第七次操作。检查中间窗口边界、手调后还原、退出恢复、点击标签或按钮不被拦截。自动化入口为 `WorkbenchTitleBarTests`、`WorkbenchFocusTests`、`WorkbenchEntryTests`、`AXWriteOrderTests`、`AXExecutorTests` 和 `GeometryFeedbackTests`。
+  Repeat double-clicks to the right of Chrome’s new-tab button on both displays, including the seventh gesture that previously triggered native zoom. Check intermediate bounds, manual resize, session exit and native controls. The suites above cover hit testing, placement, read-back and recovery.
+- 发版前本机签名构建沿用 0.1.58 (72) 版本号。Chrome 36 次、标准测试窗口 16 次双击，12,270 次窗口边界采样均在主区内。手动改变位置和大小后，双击还原与退出恢复均通过。数据来自窗口边界采样，未测显示帧率。仍需另验其他应用的自绘标题栏和正式包升级。
+  The signed local build still carried 0.1.58 (72). Across 36 Chrome and 16 harness double-clicks, all 12,270 sampled frames stayed inside the main area. Manual resize, zoom restoration and session exit passed. These are geometry samples, not display frame rates. Other custom title bars and an upgrade using the distributed package remain unverified.
+
 ## 0.1.58 (72) — 2026-12-11
 
 - 在副屏以接近满屏的 Chrome 窗口进入工作台时，0.1.57 可读回旧尺寸或尚未到位的位置，并因越出主区而回滚。现在缩小时先等待尺寸读回，位置写入后在有限预算内继续读到目标，最终仍须通过主区边界验证。

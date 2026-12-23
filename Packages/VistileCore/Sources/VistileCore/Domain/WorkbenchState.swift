@@ -233,6 +233,7 @@ public struct WorkbenchPendingSelection: Hashable, Sendable {
 /// 主窗口几何微调（侧栏切换、分隔线收敛）的在途写入：
 /// 结果回来时凭令牌对上，不覆盖其他流程的读回（方案 §11.2）。
 public struct WorkbenchFrameWrite: Hashable, Sendable {
+    public internal(set) var zoom: WorkbenchZoom?
     public let token: TransitionToken
     public let identity: WindowIdentity
 
@@ -334,6 +335,7 @@ public struct WorkbenchState: Hashable, Sendable {
     /// 用户固定的工作台显示器偏好；nil = 跟随点击的卡片所在屏幕（方案 §13）。
     /// 与 activeDisplayID 不同：这是跨会话设置，会话隐藏不重置；屏幕不存在时退回跟随点击。
     public var preferredDisplayID: UInt32?
+    var zoomMemory: [WindowIdentity: WorkbenchZoomMemory] = [:]
     public var placement = WorkbenchPlacement()
     public var side: RailSide = .right
     /// 分隔线拖动后的偏好（原始值，布局时按可用区 clamp）；写盘由宿主在拖动结束时做（方案 §11.2、§16）。
@@ -462,6 +464,7 @@ public struct WorkbenchState: Hashable, Sendable {
         recoveryRequired = nil
         transitionActivity = TransitionActivity()
         railSizeRecomputePending = false
+        zoomMemory.removeAll()
         observedMinimumMainSizes.removeAll()
     }
 }

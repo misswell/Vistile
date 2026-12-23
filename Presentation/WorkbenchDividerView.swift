@@ -351,10 +351,18 @@ struct RailSizeWritePolicy {
     static let minimumInterval: CFTimeInterval = 0.06
 
     private var lastWriteAt: CFTimeInterval = -.infinity
+    private var latency: CFTimeInterval?
+
+    // 慢应用给合成器留出时间；本机预览与松手提交不经过此限流。
+    mutating func observe(duration: CFTimeInterval) {
+        guard duration.isFinite, duration >= 0 else { return }
+        let sample = min(duration, 0.24)
+        latency = latency.map { $0 * 0.65 + sample * 0.35 } ?? sample
+    }
 
     func allowsWrite(now: CFTimeInterval, hasInFlightWrite: Bool) -> Bool {
         guard !hasInFlightWrite else { return false }
-        return now - lastWriteAt >= Self.minimumInterval
+        return now - lastWriteAt >= max(Self.minimumInterval, (latency ?? 0) * 1.25)
     }
 
     mutating func recordWrite(at now: CFTimeInterval) {
@@ -364,5 +372,6 @@ struct RailSizeWritePolicy {
     /// 新的拖动开始：第一次移动立即写入，不必等上一个拖动留下的节流窗口。
     mutating func reset() {
         lastWriteAt = -.infinity
+        latency = nil
     }
 }

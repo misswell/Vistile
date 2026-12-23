@@ -80,6 +80,10 @@ public enum WorkbenchReducer {
             return handleRailSizePreview(&state, topHeight: topHeight, sideWidth: sideWidth)
         case let .workbenchRailSizeChanged(topHeight, sideWidth):
             return handleRailSizeChanged(&state, topHeight: topHeight, sideWidth: sideWidth)
+        case let .toggleMainZoom(identity, current):
+            guard let zoom = state.mainZoomPlan(for: identity, current: current),
+                  let snapshot = state.workbench.snapshot else { return [] }
+            return settleMainFrame(&state, snapshot: snapshot, layoutAlreadyApplied: true, zoom: zoom)
         case .mainWindowDisplaced:
             return handleMainDisplaced(&state)
         case let .workbenchSearchFocusChanged(focused):
@@ -1352,7 +1356,8 @@ public enum WorkbenchReducer {
     /// `layoutAlreadyApplied` 为 false 时（侧栏切换）新投影只暂存，prepare 失败就整体不动（方案 §7.2）。
     private static func settleMainFrame(_ state: inout SessionState,
                                         snapshot: WorkbenchLayoutSnapshot,
-                                        layoutAlreadyApplied: Bool) -> [SessionEffect] {
+                                        layoutAlreadyApplied: Bool,
+                                        zoom: WorkbenchZoom? = nil) -> [SessionEffect] {
         guard let main = state.workbench.placement.main, let record = state.records[main] else {
             return layoutEffects(state)
         }
@@ -1361,7 +1366,7 @@ public enum WorkbenchReducer {
                                                  isMovable: record.isMovable,
                                                  isResizable: record.allowsGeometryControl,
                                                  docking: state.policy.mainAreaDocking)
-        guard let target = decision.targetFrame else {
+        guard let target = zoom?.target ?? decision.targetFrame else {
             // 放不下就只改投影不写窗口，并说清原因（方案 §9.1）。
             if !layoutAlreadyApplied {
                 state.workbench.snapshot = state.workbench.snapshot ?? snapshot
@@ -1374,7 +1379,7 @@ public enum WorkbenchReducer {
         if state.workbench.armed?.context.kind == .settleLayout { state.workbench.armed = nil }
         // 别的操作还在落盘：这一次只改投影，不并发第二条写入通道（方案 §10.4）。
         guard state.workbench.armed == nil else { return layoutEffects(state) }
-        let beforeFrame = actualFrame(state, main) ?? record.frame
+        let beforeFrame = zoom?.before ?? actualFrame(state, main) ?? record.frame
         let before = WorkbenchOperationSnapshot(context: context,
                                                 writtenOrder: [main],
                                                 before: [main: OperationGeometrySnapshot(identity: main,
@@ -1390,6 +1395,7 @@ public enum WorkbenchReducer {
             staged.layoutRevision = snapshot.revision
         }
         staged.mainFrameWrite = WorkbenchFrameWrite(token: token, identity: main)
+        staged.mainFrameWrite?.zoom = zoom
         staged.phase = state.phase
         staged.keyboardFocus = state.keyboardFocus
         return arm(&state,
@@ -1398,7 +1404,7 @@ public enum WorkbenchReducer {
                                                                            displayID: record.displayID,
                                                                            operationID: context.operationID)],
                    before: before,
-                   effects: layoutEffects(state) + [
+                   effects: (zoom == nil ? layoutEffects(state) : []) + [
                        .settleMainFrame(main, targetFrame: target, context: context,
                                         animationMS: snapshot.layout.style.settleAnimationMS(reduceMotion: state.policy.reduceMotion)),
                    ],
@@ -1406,6 +1412,7 @@ public enum WorkbenchReducer {
     }
 
     static func applyMainFrameResult(_ state: inout SessionState, _ result: GeometryWriteResult) -> [SessionEffect] {
+        let zoom = state.workbench.mainFrameWrite?.zoom
         state.workbench.mainFrameWrite = nil
         state.workbench.activeContext = nil
         state.workbench.runningOperation = nil
@@ -1438,6 +1445,14 @@ public enum WorkbenchReducer {
             return [.updateJournal(JournalUpdateRequest(operationID: result.operationID,
                                                         identity: result.identity,
                                                         mutation: .remove(result.identity)))]
+        }
+        if let zoom, let frame = result.outcome.readBackFrame,
+           result.outcome.allowsExpandedUse,
+           MainPlacementPolicy.verify(readBack: frame, mainRect: zoom.area,
+                                      topRailRect: .null, sideRailRect: .null).isAccepted {
+            state.workbench.zoomMemory[result.identity] = WorkbenchZoomMemory(
+                area: zoom.area, resting: zoom.expanding ? zoom.before : frame,
+                maximized: zoom.expanding ? frame : nil)
         }
         state.transactions[result.identity] = transaction
         effects.insert(.updateJournal(JournalUpdateRequest(operationID: result.operationID,

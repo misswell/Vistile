@@ -132,6 +132,9 @@ final class AXExecutorTests: XCTestCase {
         var point = CGPoint(x: 20, y: 30)
         let pointValue = try XCTUnwrap(AXValueCreate(.cgPoint, &point))
         XCTAssertNil(AXElementValues.size(from: pointValue))
+        XCTAssertEqual(AXElementValues.rect(position: pointValue, size: sizeValue), CGRect(origin: point, size: size))
+        XCTAssertNil(AXElementValues.rect(position: sizeValue, size: pointValue))
+        XCTAssertNil(AXElementValues.rect(position: pointValue, size: kCFNull))
         XCTAssertNil(AXElementValues.windowElement(from: NSNumber(value: 42)))
     }
 
