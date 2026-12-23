@@ -1,5 +1,12 @@
 # Vistile
 
+## 0.1.62 (77) — 2026-12-23
+
+- 面板隐藏时，进入工作台失败后打开菜单，方形按钮曾露出截断的提示。按钮现在只显示图标，提示显示在菜单首行。正式版包含 beta.1 的窗口恢复和堆叠修复。
+  Opening the menu after a failed Workbench entry while hidden could clip the hint beside the icon. The button now displays only the icon and the first menu row shows the hint. This release includes the window restoration and stacking fixes from beta.1.
+- 回归入口为 `WorkbenchEntryTests.testHiddenStatusHintSurfacesInTheMenuBar`。检查提示优先显示，打开总览后恢复普通状态。实机仍需在失败后反复开关菜单，确认图标右侧无文字，并验证钉钉和 Edge 的最小化恢复。
+  The host test checks hint priority and normal status restoration after opening the overview. On a Mac, reopen the menu after a failed entry and check for stray text beside the icon. Minimized window restoration in DingTalk and Edge also needs live verification.
+
 ## 0.1.62-beta.1 (76) — 2026-12-23
 
 - 恢复最小化窗口时，复核已绑定的辅助功能元素，处理窗口列表暂时为空、同名窗口顺序变化和屏幕采集状态延迟。

@@ -19,6 +19,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     let checkUpdatesItem = NSMenuItem(title: "检查更新…", action: nil, keyEquivalent: "")
 
     private let statusLine = NSMenuItem(title: "准备中", action: nil, keyEquivalent: "")
+    private var regularStatus = "准备中"
     let openItem = NSMenuItem()
     let currentWindowItem = NSMenuItem()
     private var entryProcessID: pid_t?
@@ -62,6 +63,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private func build(into item: NSStatusItem?) {
         // 只允许缩小，不允许放大：菜单栏变矮时保持与系统图标同样的视觉大小，而不是撑满。
         item?.button?.imageScaling = .scaleProportionallyDown
+        item?.button?.imagePosition = .imageOnly
         item?.button?.image = Self.menuBarIcon()
         item?.button?.toolTip = "Vistile 工作台与窗口总览"
         statusItem = item
@@ -126,7 +128,16 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     func setStatus(_ text: String) {
-        statusLine.title = text
+        if text != coordinator.lastHiddenStatus {
+            regularStatus = text
+        }
+        refreshStatusLine()
+    }
+
+    private func refreshStatusLine() {
+        // 隐藏态提示只在下拉菜单首行显示，避免在方形图标旁露出截断的标题。
+        let title = coordinator.lastHiddenStatus ?? regularStatus
+        if statusLine.title != title { statusLine.title = title }
     }
 
     // MARK: - NSMenuDelegate
@@ -135,12 +146,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         permissions.refresh()
         let visible = coordinator.state.phase.isVisible
         let inWorkbench = coordinator.state.mode == .workbench
-        // 隐藏态产生的失败原因在这里可见：面板不在屏上，菜单是唯一出口。
-        if let status = coordinator.lastHiddenStatus {
-            if statusItem?.title != status { statusItem?.title = status }
-        } else if statusItem?.title?.isEmpty == false {
-            statusItem?.title = ""
-        }
+        refreshStatusLine()
         // 已开着时「打开」没有意义，反之亦然；工作台外「回到全部窗口」也是空动作。
         entryProcessID = coordinator.frontmostProcessID()
         openItem.isEnabled = !visible

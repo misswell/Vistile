@@ -1440,12 +1440,20 @@ final class WorkbenchEntryTests: XCTestCase {
         coordinator.frontmostProcessID = { ProcessInfo.processInfo.processIdentifier }
         coordinator.openCurrentWindowWorkbench()
         XCTAssertNotNil(coordinator.lastHiddenStatus, "隐藏态失败不得静默：菜单栏要有可读的诊断")
+        let hiddenStatus = try XCTUnwrap(coordinator.lastHiddenStatus)
+        menu.setStatus("普通状态")
+        menu.menuNeedsUpdate(menu.statusMenu)
+        XCTAssertEqual(menu.statusMenu.items.first?.title, hiddenStatus,
+                       "隐藏态诊断必须优先显示在菜单首行")
 
         // 总览打开后（面板可见）：诊断过期。
         coordinator.frontmostProcessID = { nil }
         coordinator.toggleOverview()
         try waitForVisibleOverview()
         XCTAssertNil(coordinator.lastHiddenStatus, "面板可见后隐藏态诊断必须清空")
+        menu.menuNeedsUpdate(menu.statusMenu)
+        XCTAssertEqual(menu.statusMenu.items.first?.title, "普通状态",
+                       "面板可见后菜单首行必须恢复普通状态")
     }
 
     /// 真机时序回归（v0.1.47 修复）：AX 繁忙时前台读窗超时是常态，直入必须重试而不是
