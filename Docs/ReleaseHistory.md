@@ -1,5 +1,10 @@
 # Vistile
 
+## 0.1.63 (78) — 2026-12-23
+
+- 版本号升至 `0.1.63`（构建 `78`），使已安装 `0.1.62 (76/77)` 的客户端能通过 `CFBundleShortVersionString` 比较检测到更新。功能代码与 `0.1.62 (77)` 一致。
+  Bump version to 0.1.63 (78) so clients on 0.1.62 detect the update via CFBundleShortVersionString. Functionally identical to 0.1.62 (77).
+
 ## 0.1.62 (77) — 2026-12-23
 
 - 面板隐藏时，进入工作台失败后打开菜单，方形按钮曾露出截断的提示。按钮现在只显示图标，提示显示在菜单首行。正式版包含 beta.1 的窗口恢复和堆叠修复。
