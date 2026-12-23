@@ -21,6 +21,41 @@ private final class AXExecutorEventRecorder: @unchecked Sendable {
 
 @MainActor
 final class AXExecutorTests: XCTestCase {
+    func testOpenCodeDirectWriteRestoresEnhancedUIEvenOnFailure() {
+        func trace(_ bundle: String, initial: Bool? = true, voiceOver: Bool = false) -> [String] {
+            var state = initial
+            var events: [String] = []
+            let result = AXWindowResolver.withDirectGeometryWrite(
+                bundleID: bundle, voiceOver: voiceOver, enhanced: { state },
+                setEnhanced: { state = $0; events.append("enhanced=\($0)") },
+                write: { events.append("write"); return AXError.cannotComplete })
+            XCTAssertEqual(result, .cannotComplete)
+            XCTAssertEqual(state, initial)
+            return events
+        }
+        XCTAssertEqual(trace("ai.opencode.desktop.dev"), ["enhanced=false", "write", "enhanced=true"])
+        XCTAssertEqual(trace("ai.opencode.desktop", initial: nil), ["write"])
+        XCTAssertEqual(trace("ai.opencode.desktop", initial: false), ["write"])
+        XCTAssertEqual(trace("ai.opencode.desktop", voiceOver: true), ["write"])
+        XCTAssertEqual(trace("com.google.Chrome"), ["write"])
+    }
+
+    func testMinimizedReadBackWaitsForDockAndStopsOnRevocation() async {
+        var values: ArraySlice<Bool?> = [true, nil, true, false, true]
+        let outcome = await AXWindowResolver.confirmMinimized(false, gap: 0, canRetry: { true }) {
+            values.popFirst() ?? nil
+        }
+        XCTAssertEqual(outcome, .changed)
+        XCTAssertEqual(values.count, 1)
+        var reads = 0
+        let stopped = await AXWindowResolver.confirmMinimized(false, gap: 0, canRetry: { false }) {
+            reads += 1
+            return true
+        }
+        XCTAssertEqual(reads, 1)
+        guard case .notApplied = stopped else { return XCTFail("Unconfirmed restoration") }
+    }
+
     func testReadBackWaitsPastOldAndIntermediateFrames() async {
         let target = CGRect(x: -1852, y: 58, width: 1609, height: 903)
         let old = CGRect(x: -1852, y: -76, width: 1864, height: 1050)

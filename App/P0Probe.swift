@@ -877,9 +877,9 @@ final class P0Probe {
             }
             if snapshot.layout.isDegenerate { facts.append("该屏布局退化，只留主区") }
             if let entryFrame = entryMainFrame {
-                let expected = FocusGeometry.dockedRect(in: snapshot.layout.mainRect,
-                                                        currentSize: entryFrame.size,
-                                                        isResizable: record.allowsGeometryControl)
+                let expected = MainPlacementPolicy.decide(mainRect: snapshot.layout.mainRect, currentFrame: entryFrame,
+                                                          isMovable: record.isMovable, isResizable: record.allowsGeometryControl,
+                                                          docking: state.policy.mainAreaDocking).targetFrame ?? snapshot.mainRect
                 let physical = await waitForPhysicalFrame(candidate.identity, expected: expected) ?? record.frame
                 let deviation = P0Probe.rectDeviation(physical, expected)
                 if deviation > 4 {
@@ -948,7 +948,10 @@ final class P0Probe {
         let beforeSeats = state.workbench.placement.occupants
         let beforeOthers = beforeSeats.filter { $0.value != main && $0.value != cardB.identity }
         let beforeFrames = beforeOthers.mapValues { state.records[$0]?.frame }
-        let bSize = state.records[cardB.identity]?.frame.size
+        let bFrame = state.records[cardB.identity]?.frame
+        let previousMainFrame = state.policy.mainAreaDocking == .fixed
+            ? (state.transactions[main]?.lastProvisionalFrame ?? state.records[main]?.frame)
+            : entryMainFrame
 
         // 交换必须由真实鼠标事件触发：直接 dispatch 的话，栏视图的命中与手势链断了也能"通过"。
         guard let railPoint = workbenchRailPoint(for: cardB.slot),
@@ -999,10 +1002,10 @@ final class P0Probe {
             if deviation > 4 { moved.append("\(identity.journalKey) 移动 \(P0Probe.pt(deviation))pt") }
         }
         if !moved.isEmpty { issues.append("非主窗口几何被动过：" + moved.joined(separator: "、")) }
-        if let bSize, let recordB = after.records[cardB.identity], let snapshotNow = after.workbench.snapshot {
-            let expected = FocusGeometry.dockedRect(in: snapshotNow.layout.mainRect,
-                                                    currentSize: bSize,
-                                                    isResizable: recordB.allowsGeometryControl)
+        if let bFrame, let recordB = after.records[cardB.identity], let snapshotNow = after.workbench.snapshot {
+            let expected = MainPlacementPolicy.decide(mainRect: snapshotNow.mainRect, currentFrame: bFrame,
+                                                      isMovable: recordB.isMovable, isResizable: recordB.allowsGeometryControl,
+                                                      docking: state.policy.mainAreaDocking).targetFrame ?? snapshotNow.mainRect
             let physicalB = await waitForPhysicalFrame(cardB.identity, expected: expected) ?? recordB.frame
             let deviation = P0Probe.rectDeviation(physicalB, expected)
             if deviation > 4 {
@@ -1012,13 +1015,13 @@ final class P0Probe {
                 facts.append("新主读回偏差 \(P0Probe.pt(deviation))pt")
             }
         }
-        if let entryFrame = entryMainFrame, let recordA = after.records[main] {
-            let physicalA = await waitForPhysicalFrame(main, expected: entryFrame) ?? recordA.frame
-            let deviation = P0Probe.rectDeviation(physicalA, entryFrame)
+        if let previousMainFrame, let recordA = after.records[main] {
+            let physicalA = await waitForPhysicalFrame(main, expected: previousMainFrame) ?? recordA.frame
+            let deviation = P0Probe.rectDeviation(physicalA, previousMainFrame)
             if deviation > 4 {
-                issues.append("原主窗口没有回到进入前的位置（偏差 \(P0Probe.pt(deviation))pt）")
+                issues.append("原主窗口未停在当前停靠策略要求的位置（偏差 \(P0Probe.pt(deviation))pt）")
             } else {
-                facts.append("原主回到进入前位置（偏差 \(P0Probe.pt(deviation))pt）")
+                facts.append("原主位置符合当前停靠策略（偏差 \(P0Probe.pt(deviation))pt）")
             }
         }
         captureLedger(stage: "工作台在途·P0-13 单次交换后")

@@ -4,6 +4,33 @@ import VistileCore
 @testable import Vistile
 
 final class WorkbenchTitleBarTests: XCTestCase {
+    func testCustomTitleBarRequiresPassiveBackgroundOnKnownApps() {
+        for bundle in ["ai.opencode.desktop.dev", "ai.opencode.desktop", "com.tencent.ugit",
+                       "com.tencent.workbuddy.mac", "ai.l0ng.openidea"] {
+            XCTAssertTrue(WorkbenchTitleHit.usesCustomTitleBar(bundle))
+        }
+        XCTAssertFalse(WorkbenchTitleHit.usesCustomTitleBar("com.google.Chrome"))
+        XCTAssertFalse(WorkbenchTitleHit.usesCustomTitleBar(nil))
+        let window = CGRect(x: -1530, y: 170, width: 900, height: 580)
+        func hit(_ role: String, _ actions: [String] = [], x: CGFloat = 420, y: CGFloat = 18,
+                 focused: Bool = false, surface: CGRect? = nil) -> Bool {
+            WorkbenchTitleHit.isPassiveTitleSurface(CGPoint(x: window.minX + x, y: window.minY + y),
+                window: window, surface: surface ?? window, role: role, actions: actions, focused: focused)
+        }
+        XCTAssertTrue(hit("AXGroup"))
+        XCTAssertTrue(hit("AXWebArea", ["AXShowMenu"]))
+        XCTAssertTrue(hit("AXToolbar"))
+        XCTAssertFalse(hit("AXGroup", ["AXPress"]))
+        XCTAssertFalse(hit("AXTextField"))
+        XCTAssertFalse(hit("AXButton"))
+        XCTAssertFalse(hit("AXTabGroup"))
+        XCTAssertFalse(hit("AXStaticText"))
+        XCTAssertFalse(hit("AXGroup", x: 60))
+        XCTAssertFalse(hit("AXGroup", y: 48))
+        XCTAssertFalse(hit("AXGroup", focused: true))
+        XCTAssertFalse(hit("AXGroup", surface: CGRect(x: -1120, y: 170, width: 24, height: 24)))
+    }
+
     func testOnlyTitleStripAwayFromControlsAndResizeEdgesQualifies() {
         let frame = CGRect(x: -1280, y: 40, width: 990, height: 740)
         let red = CGRect(x: -1268, y: 48, width: 14, height: 14)

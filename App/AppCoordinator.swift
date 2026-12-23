@@ -735,7 +735,7 @@ final class AppCoordinator {
                   let entry = self.catalog.axEntry(for: record) else { return nil }
             return WorkbenchTitleBarInput.Target(session: self.state.sessionID, identity: main,
                                                  element: entry.element, revision: self.state.workbench.layoutRevision,
-                                                 chrome: record.bundleID == "com.google.Chrome",
+                                                 bundleID: record.bundleID,
                                                  knownFrames: [record.frame, self.state.transactions[main]?.lastProvisionalFrame,
                                                                self.state.workbench.snapshot?.mainRect]
                                                     .compactMap { $0 })
@@ -997,6 +997,8 @@ final class AppCoordinator {
         let beforeMode = state.mode
         let beforeTransition = state.workbench.modeTransition
         switch event {
+        case let .windowMinimized(identity, minimized):
+            catalog.noteMinimized(minimized, for: identity)
         case .overviewCardSelected, .currentWindowWorkbenchRequested, .railCardSelected, .returnToOverviewRequested:
             focusFollowTask?.cancel()
             focusFollowTask = nil
@@ -1441,11 +1443,16 @@ final class AppCoordinator {
 
         case let .beginMainSwitch(plan):
             registerContext(plan.intent.operationContext)
-            playTransition(sceneFactory.swapping(plan))
+            let scene = sceneFactory.swapping(plan)
+            if let scene {
+                playTransition(scene)
+            } else {
+                lastInputStamp = 0
+            }
             let swapToken = plan.intent.token
             // 给原地主区遮罩一次首帧提交机会，之后在流光保持期间执行 AX。
             Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 16_000_000)
+                if scene != nil { try? await Task.sleep(nanoseconds: 16_000_000) }
                 guard let self else { return }
                 guard self.state.workbench.mainSwitch.intent?.token == swapToken,
                       self.state.workbench.activeContext == plan.intent.operationContext else { return }
@@ -2523,7 +2530,10 @@ final class AppCoordinator {
         for attempt in 0..<8 {
             guard !Task.isCancelled, isCurrentVisibleSession(sessionID, epoch: epoch), state.mode == mode else { return false }
             if state.records[identity]?.confidence.allowsAXWrite == true { return true }
-            await catalog.refreshAndWait(reason: .windowEvent)
+            // 复核结果必须携带会话请求，才能更新点击判断所用的记录。
+            // Only a session-bound discovery updates the records used by selection.
+            dispatch(.reconcileTick)
+            await catalog.waitForPendingRefresh()
             guard !Task.isCancelled, isCurrentVisibleSession(sessionID, epoch: epoch), state.mode == mode else { return false }
             if state.records[identity]?.confidence.allowsAXWrite == true { return true }
             if attempt < 7 { try? await Task.sleep(nanoseconds: 220_000_000) }
@@ -2587,16 +2597,14 @@ final class AppCoordinator {
                 // 归因由过渡执行器按"写入中/写后读回"判定，不能用一个瞬时布尔猜测（方案 §6.5）。
                 let source = self.focus.changeSource(for: record.identity, observed: frame)
                 self.dispatch(.windowGeometryChangedExternally(record.identity, frame, source: source))
-                // 用户把主窗口拖出主区（或盖住栏）：拖动静默后带回，拖动中不拉锯。
+                // 只纠正顶栏遮挡，保留手动调整后的窗口尺寸和位置。
                 if source == .user, self.state.mode == .workbench,
                    self.state.workbench.placement.main == record.identity,
                    !self.state.workbench.mainSwitch.isBusy,
                    let snapshot = self.state.workbench.snapshot {
                     self.cancelMainRedock()
-                    if MainPlacementPolicy.needsRedock(readBack: frame,
-                                                   mainRect: snapshot.layout.mainRect,
-                                                   topRailRect: snapshot.layout.topRailRect,
-                                                   sideRailRect: snapshot.layout.sideRailRect) {
+                    if MainPlacementPolicy.needsTopRailCorrection(readBack: frame,
+                                                                  topRailRect: snapshot.layout.topRailRect) {
                         self.scheduleMainRedock()
                     }
                 }
@@ -2614,8 +2622,8 @@ final class AppCoordinator {
         mainRedockWork = nil
     }
 
-    /// 主窗口被拖出主区后的静默去抖：连续拖动会不断重排这个任务，
-    /// 只有拖动停止一小段时间后才真正发起一次带回（尊重原尺寸的归位）。
+    /// 等手动调整结束，再实读窗口位置，避免纠正已消失的顶栏遮挡。
+    /// Recheck the top rail against the live frame after dragging stops.
     private func scheduleMainRedock() {
         mainRedockWork?.cancel()
         let sessionID = state.sessionID
@@ -2636,8 +2644,7 @@ final class AppCoordinator {
                   self.state.workbench.placement.main == target,
                   self.state.workbench.layoutRevision == revision,
                   let layout = self.state.workbench.snapshot?.layout,
-                  MainPlacementPolicy.needsRedock(readBack: frame, mainRect: layout.mainRect,
-                                                  topRailRect: layout.topRailRect, sideRailRect: layout.sideRailRect)
+                  MainPlacementPolicy.needsTopRailCorrection(readBack: frame, topRailRect: layout.topRailRect)
             else { return }
             self.dispatch(.mainWindowDisplaced)
         }

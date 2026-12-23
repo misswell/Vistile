@@ -607,6 +607,68 @@ final class WorkbenchEntryTests: XCTestCase {
         XCTAssertEqual(coordinator.state.mode, .workbench)
     }
 
+    func testMinimizedRailClickRestoresBeforeCatalogRefreshWithoutAXNotification() throws {
+        let coordinator = makeCoordinator()
+        coordinator.activateApplication = {}
+        coordinator.frontmostProcessID = { nil }
+        coordinator.toggleOverview()
+        try waitForVisibleOverview()
+        let a = HostFixtures.identity(0), b = HostFixtures.identity(1)
+        try overviewView().onAction?(.cardClicked(a))
+        waitUntil(timeout: 5) { coordinator.state.mode == .workbench && !coordinator.transitionActivity.isActive }
+        let element = try XCTUnwrap(catalogSource.element(for: b))
+        let slot = try XCTUnwrap(coordinator.state.workbench.slot(of: b))
+        let area = try XCTUnwrap(coordinator.state.workbench.snapshot?.mainRect)
+        let fitting = area.insetBy(dx: 80, dy: 60)
+        writer.setInitialFrame(fitting, for: element)
+        writer.setMinimizedState(true, for: element)
+        coordinator.dispatch(.windowMinimized(b, true))
+        XCTAssertEqual(catalog.record(for: b)?.isMinimized, true)
+        XCTAssertEqual(writer.unminimizeAttempts, 0)
+        let writes = writer.totalWrites
+        coordinator.dispatch(.railCardSelected(slot: slot, identity: b))
+        waitUntil(timeout: 5) {
+            coordinator.state.workbench.placement.main == b && !coordinator.state.workbench.mainSwitch.isBusy
+        }
+        XCTAssertEqual(coordinator.state.workbench.placement.main, b, "\(statuses)")
+        XCTAssertEqual(coordinator.state.records[b]?.isMinimized, false)
+        XCTAssertFalse(writer.isMinimized(for: element))
+        XCTAssertEqual(writer.unminimizeAttempts, 1)
+        XCTAssertEqual(writer.totalWrites, writes, "A fitted window must be raised without resizing")
+        XCTAssertEqual(coordinator.state.workbench.slot(of: b), slot)
+        XCTAssertNil(coordinator.state.workbench.recoveryRequired)
+    }
+
+    func testRailClickRetriesAmbiguousMinimizedWindowThroughSessionDiscovery() throws {
+        catalogSource.onScreenReader = { [weak catalogSource] identity in
+            catalogSource?.minimizedReader?(identity) != true
+        }
+        let coordinator = makeCoordinator()
+        coordinator.activateApplication = {}
+        coordinator.frontmostProcessID = { nil }
+        coordinator.toggleOverview()
+        try waitForVisibleOverview()
+        let a = HostFixtures.identity(0), b = HostFixtures.identity(1)
+        try overviewView().onAction?(.cardClicked(a))
+        waitUntil(timeout: 5) { coordinator.state.mode == .workbench && !coordinator.transitionActivity.isActive }
+        let element = try XCTUnwrap(catalogSource.element(for: b))
+        writer.setMinimizedState(true, for: element)
+        coordinator.dispatch(.windowMinimized(b, true))
+        coordinator.dispatch(.reconcileTick)
+        let request = try XCTUnwrap(coordinator.state.pendingDiscovery)
+        var records = Array(coordinator.state.records.values)
+        let index = try XCTUnwrap(records.firstIndex { $0.identity == b })
+        records[index].confidence = .ambiguous(alternatives: [0, 1])
+        catalog.onRecords?(CatalogUpdate(upserts: records, removals: [], transientUnavailable: []), request)
+        XCTAssertFalse(try XCTUnwrap(coordinator.state.records[b]).confidence.allowsAXWrite)
+        let slot = try XCTUnwrap(coordinator.state.workbench.slot(of: b))
+        coordinator.workbenchControllers[displayID]?.onAction?(.railCardClicked(slot: slot, identity: b))
+        waitUntil(timeout: 2) { coordinator.state.workbench.placement.main == b }
+        XCTAssertEqual(coordinator.state.workbench.placement.main, b, "\(statuses)")
+        XCTAssertEqual(writer.unminimizeAttempts, 1)
+        XCTAssertFalse(writer.isMinimized(for: element))
+    }
+
     func testMainMinimizedBeforeDeferredSwitchStartsStillResolvesReplacement() throws {
         let coordinator = makeCoordinator()
         coordinator.activateApplication = {}

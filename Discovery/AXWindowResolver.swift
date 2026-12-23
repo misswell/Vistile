@@ -645,7 +645,7 @@ final class AXWindowResolver: @unchecked Sendable {
             if before.origin == targetOrigin { return PositionWritePreparation.unchanged(before) }
             // 目标矩形只是给判定用；真实尺寸来自写前实读，绝不为了"看着像主区"而裁小。
             return PositionWritePreparation.written(before: before,
-                                                    error: self.writePosition(origin, element: element))
+                                                    error: self.writePosition(origin, element: element, permit: permit))
         }
 
         let targetSize: CGSize
@@ -747,7 +747,7 @@ final class AXWindowResolver: @unchecked Sendable {
             guard let firstStep = plan.steps.first else { return .unchanged(before) }
             switch firstStep {
             case let .position(origin):
-                let positionError = self.writePosition(origin, element: element)
+                let positionError = self.writePosition(origin, element: element, permit: permit)
                 guard permit.isGranted else {
                     return .cancelledAfterPosition(before: before, positionError: positionError)
                 }
@@ -756,7 +756,7 @@ final class AXWindowResolver: @unchecked Sendable {
                 }
                 return .positionWritten(before: before, positionError: positionError)
             case .size:
-                let sizeError = self.writeSize(target.size, element: element)
+                let sizeError = self.writeSize(target.size, element: element, permit: permit)
                 guard permit.isGranted else {
                     return .cancelledAfterSize(before: before, sizeError: sizeError)
                 }
@@ -766,7 +766,7 @@ final class AXWindowResolver: @unchecked Sendable {
                     return .awaitingShrink(before: before, sizeError: sizeError)
                 }
                 let positionError = plan.writesPosition
-                    ? self.writePosition(target.origin, element: element)
+                    ? self.writePosition(target.origin, element: element, permit: permit)
                     : nil
                 return GeometryWritePreparation.written(before: before, sizeError: sizeError,
                                                         positionError: positionError)
@@ -810,7 +810,7 @@ final class AXWindowResolver: @unchecked Sendable {
             }
             let positionError: Int? = await executor.submit {
                 guard permit.isGranted else { return nil }
-                return self.writePosition(target.origin, element: element)
+                return self.writePosition(target.origin, element: element, permit: permit)
             }
             guard let positionError else {
                 return Self.cancelledReport(target: target, before: before, wroteSize: true,
@@ -863,7 +863,7 @@ final class AXWindowResolver: @unchecked Sendable {
             let sizeError: Int? = await executor.submit {
                 self.bound(element)
                 guard permit.isGranted else { return nil }
-                return self.writeSize(target.size, element: element)
+                return self.writeSize(target.size, element: element, permit: permit)
             }
             guard let sizeError else {
                 return Self.cancelledReport(target: target, before: before, wroteSize: false,
@@ -998,7 +998,7 @@ final class AXWindowResolver: @unchecked Sendable {
     func setMinimized(_ minimized: Bool,
                       element: AXUIElement,
                       permit: GeometryWritePermit) async -> MinimizeWriteOutcome {
-        await executor.submit {
+        let refusal: MinimizeWriteOutcome? = await executor.submit {
             self.bound(element)
             guard permit.isGranted else {
                 return .refused(reason: "写入许可已撤销，未改动最小化状态")
@@ -1009,30 +1009,77 @@ final class AXWindowResolver: @unchecked Sendable {
             guard error == .success else {
                 return .notApplied(reason: "写入 kAXMinimized 报错 \(error.rawValue)")
             }
-            guard let readBack = self.boolean(element, kAXMinimizedAttribute) else {
-                return .notApplied(reason: "写后读不到 kAXMinimized，不能宣称已改")
+            return nil
+        }
+        if let refusal { return refusal }
+        return await Self.confirmMinimized(minimized, canRetry: { permit.isGranted }) {
+            await self.executor.submit {
+                self.bound(element)
+                return self.boolean(element, kAXMinimizedAttribute)
             }
-            guard readBack == minimized else {
-                return .notApplied(reason: "写后读回最小化=\(readBack)，与目标 \(minimized) 不符")
-            }
-            return .changed
         }
     }
 
-    private func writeSize(_ size: CGSize, element: AXUIElement) -> Int {
-        var value = size
-        guard let axValue = AXValueCreate(.cgSize, &value) else { return Int(AXError.invalidUIElement.rawValue) }
-        let error = AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, axValue)
+    // Dock 动画期间可能短暂读回旧状态。只重读，不重复写入或占住 AX 队列。
+    // During a Dock animation only retry the read, releasing the AX queue between samples.
+    static func confirmMinimized(_ expected: Bool, gap: TimeInterval = 0.06,
+                                 canRetry: () -> Bool, read: () async -> Bool?) async -> MinimizeWriteOutcome {
+        let value = await AXReadBackRetry.read(attempts: 8, gap: gap, accepts: { $0 == expected },
+                                               canRetry: canRetry, read: read)
+        guard let value else { return .notApplied(reason: "写后读不到 kAXMinimized，不能宣称已改") }
+        guard value == expected else {
+            return .notApplied(reason: "写后读回最小化=\(value)，与目标 \(expected) 不符")
+        }
+        return .changed
+    }
+
+    // OpenCode 开启增强辅助功能后会分别动画化位置和尺寸，导致两次写入互相覆盖。
+    // Scope the workaround to a single synchronous OpenCode write, never across a suspension.
+    static func withDirectGeometryWrite<T>(bundleID: String?, voiceOver: @autoclosure () -> Bool,
+                                           enhanced: () -> Bool?, setEnhanced: (Bool) -> Void,
+                                           write: () -> T) -> T {
+        guard bundleID == "ai.opencode.desktop.dev" || bundleID == "ai.opencode.desktop",
+              !voiceOver(), enhanced() == true else { return write() }
+        // 应用可能返回 attributeUnsupported 却已生效，恢复以读回为准。
+        // The app can return attributeUnsupported despite applying the change.
+        defer {
+            setEnhanced(true)
+            if enhanced() == false { setEnhanced(true) }
+        }
+        setEnhanced(false)
+        return write()
+    }
+
+    private func writeGeometry(_ value: AXValue, attribute: String, element: AXUIElement,
+                               permit: GeometryWritePermit) -> Int {
+        let pid = pid(of: element)
+        let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+        lazy var app = applicationElement(pid: pid)
+        let key = "AXEnhancedUserInterface"
+        let error: AXError = Self.withDirectGeometryWrite(
+            bundleID: bundle, voiceOver: NSWorkspace.shared.isVoiceOverEnabled,
+            enhanced: { self.boolean(app, key) },
+            setEnhanced: { enabled in
+                AXUIElementSetAttributeValue(app, key as CFString, enabled ? kCFBooleanTrue : kCFBooleanFalse)
+            },
+            write: {
+                guard permit.isGranted else { return .cannotComplete }
+                return AXUIElementSetAttributeValue(element, attribute as CFString, value)
+            })
         executor.recordAXResult(error)
         return Int(error.rawValue)
     }
 
-    private func writePosition(_ origin: CGPoint, element: AXUIElement) -> Int {
+    private func writeSize(_ size: CGSize, element: AXUIElement, permit: GeometryWritePermit) -> Int {
+        var value = size
+        guard let axValue = AXValueCreate(.cgSize, &value) else { return Int(AXError.invalidUIElement.rawValue) }
+        return writeGeometry(axValue, attribute: kAXSizeAttribute, element: element, permit: permit)
+    }
+
+    private func writePosition(_ origin: CGPoint, element: AXUIElement, permit: GeometryWritePermit) -> Int {
         var value = origin
         guard let axValue = AXValueCreate(.cgPoint, &value) else { return Int(AXError.invalidUIElement.rawValue) }
-        let error = AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, axValue)
-        executor.recordAXResult(error)
-        return Int(error.rawValue)
+        return writeGeometry(axValue, attribute: kAXPositionAttribute, element: element, permit: permit)
     }
 
     /// 公开 Raise action；是否足以稳定压过其他应用窗口需要 P0 实测。

@@ -105,10 +105,11 @@ public enum WindowEligibilityRules {
     public static func evaluate(_ snapshot: CaptureWindowSnapshot,
                                 ownProcessIDs: Set<Int32>,
                                 ownWindowIDs: Set<UInt32>,
-                                minimumEdge: CGFloat = 24) -> WindowEligibility {
+                                minimumEdge: CGFloat = 24,
+                                allowOffScreen: Bool = false) -> WindowEligibility {
         if ownWindowIDs.contains(snapshot.identity.windowID) { return .excluded(.ownOverlay) }
         if ownProcessIDs.contains(snapshot.identity.processID) { return .excluded(.ownProcess) }
-        if !snapshot.isOnScreen { return .excluded(.offScreen) }
+        if !snapshot.isOnScreen && !allowOffScreen { return .excluded(.offScreen) }
         if snapshot.layer < 0 { return .excluded(.desktopOrDock) }
         // 只有普通窗口层进入格子；Dock、菜单栏、提示气泡、工具浮窗层在更高层。
         if snapshot.layer > 0 { return .excluded(.menuBarOrPanel) }

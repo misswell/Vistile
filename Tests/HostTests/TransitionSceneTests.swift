@@ -520,6 +520,28 @@ final class TransitionSceneTests: XCTestCase {
         XCTAssertEqual(scene.hiddenRailIdentities, [to])
     }
 
+    func testExternalFocusSkipsOverlayForAlreadyFittedWindows() throws {
+        let fixture = HostWorkbench.fixture(count: 3)
+        let to = HostFixtures.identity(1)
+        let slot = try XCTUnwrap(fixture.placement.slot(of: to))
+        let area = fixture.layout.mainRect
+        for frame in [area, area.insetBy(dx: 70, dy: 40)] {
+            let base = HostPlanFacts.switchIntent(token: TransitionToken(generation: 25),
+                                                  from: HostFixtures.identity(0), to: to, source: .rail(slot: slot),
+                                                  placementRevision: 1, targetDisplayID: displayID, before: [(to, frame)])
+            let intent = WorkbenchSwitchIntent(token: base.token, from: base.from, to: to,
+                                                source: base.source, placementRevision: base.placementRevision,
+                                                targetDisplayID: displayID, operationContext: base.operationContext,
+                                                beforeOperation: base.beforeOperation, followsExternalFocus: true)
+            let plan = WorkbenchSwitchPlan(intent: intent, displayID: displayID,
+                                           mainTargetFrame: frame, restingTargetFrame: nil, restingSlot: slot,
+                                           snapshot: fixture.snapshot, presentation: fixture.presentation,
+                                           placement: .moveOnly(origin: frame.origin, originalSize: frame.size))
+            let factory = baseFactory(imageRects: [:])
+            XCTAssertNil(factory.swapping(plan))
+        }
+    }
+
     func testExternalFocusUsesShortStationaryFadeWithoutMovingRailCards() throws {
         let fixture = HostWorkbench.fixture(count: 3)
         let to = HostFixtures.identity(1)

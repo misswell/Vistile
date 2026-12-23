@@ -390,6 +390,13 @@ struct TransitionSceneFactory {
         let intent = plan.intent
 
         if intent.followsExternalFocus {
+            // Dock 已经展示了合适的窗口，无需再盖一层遮罩。
+            // The system has already revealed the fitted window. No overlay is needed.
+            if let before = intent.beforeOperation.entry(for: intent.to)?.beforeFrame,
+               MainPlacementPolicy.verify(readBack: before, mainRect: plan.mainRect,
+                                          topRailRect: plan.topRailRect, sideRailRect: plan.sideRailRect).isAccepted {
+                return nil
+            }
             let card = TransitionScene.Card(identity: intent.to,
                                             start: plan.mainTargetFrame,
                                             end: plan.mainTargetFrame,

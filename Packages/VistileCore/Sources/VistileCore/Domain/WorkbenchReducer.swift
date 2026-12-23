@@ -844,7 +844,7 @@ public enum WorkbenchReducer {
                                                   currentFrame: actualFrame(state, identity) ?? record.frame,
                                                   isMovable: record.isMovable,
                                                   isResizable: record.allowsGeometryControl,
-                                                  docking: state.policy.mainAreaDocking)
+                                                  docking: followsExternalFocus ? .fixed : state.policy.mainAreaDocking)
         let mainTarget: CGRect
         let placementDecision: MainPlacementDecision
         if let planned = decision.targetFrame {
@@ -1322,10 +1322,8 @@ public enum WorkbenchReducer {
         return settleMainFrame(&state, snapshot: snapshot, layoutAlreadyApplied: true)
     }
 
-    /// 用户把主窗口拖出主区（或盖住栏）：按"尊重原尺寸"语义带回主区——
-    /// 尺寸不动、位置归位（放得下居中，超屏等比收缩）。越界判定与拖动静默去抖在宿主，
-    /// 这里只做收口，并复用与分隔线松手同一条 settle 流（journal 闸门、armed 冲突、可恢复）。
-    /// 拖动中的每条 moved 通知不会触发本事件，用户不会感到拉锯。
+    /// 宿主确认拖动结束后仍遮挡顶栏，复用分隔线松手时的放置与恢复流程。
+    /// Reuse the divider settlement path once the host confirms a persistent top rail overlap.
     private static func handleMainDisplaced(_ state: inout SessionState) -> [SessionEffect] {
         guard state.mode == .workbench, state.workbench.modeTransition == .idle,
               !state.workbench.mainSwitch.isBusy else { return [] }

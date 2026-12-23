@@ -41,6 +41,7 @@ final class FakeCatalogSource: CatalogContentSource, CatalogAXSource, CatalogShe
     private var filteredOut: Set<WindowIdentity> = []
     /// AX 侧的最小化事实由写入器持有（应用是唯一真相），目录只是读它。
     var minimizedReader: ((WindowIdentity) -> Bool)?
+    var onScreenReader: ((WindowIdentity) -> Bool)?
     private var pendingSwap: [WindowIdentity: AXUIElement] = [:]
     /// 目录查询停在"捕获/AX 已发起、还没回来"这一刻：制造无响应目录下的取消（方案 §18 A01）。
     private var armedLoadGate = false
@@ -161,7 +162,7 @@ final class FakeCatalogSource: CatalogContentSource, CatalogAXSource, CatalogShe
                                   bundleID: "com.test.app\(identity.windowID)",
                                   layer: 0,
                                   alpha: filtered ? 0.02 : 1,
-                                  isOnScreen: true,
+                                  isOnScreen: onScreenReader?(identity) ?? true,
                                   sharingState: 1)
         }
         return .loaded(CatalogContent(snapshots: snapshots,

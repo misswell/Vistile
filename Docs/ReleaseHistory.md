@@ -1,5 +1,16 @@
 # Vistile
 
+## 0.1.60 (74) — 2026-12-23
+
+- 从 Dock 切回已就位的窗口应跳过遮罩和几何写入。固定主区保留小窗口，手调后仅纠正顶栏遮挡。用 `WorkbenchFocusTests`、`WorkbenchTests` 和 `TransitionSceneTests` 覆盖三种停靠选项、负坐标、边界容差及手调场景。
+  A fitted window selected from the Dock skips the overlay and geometry writes. Fixed placement preserves small windows. Only top rail overlap triggers correction after manual moves. The suites above cover docking modes, negative coordinates and edge tolerances.
+- 最小化后，屏幕采集会把窗口标成离屏。只允许已跟踪且本轮辅助功能查询能唯一匹配的最小化窗口通过卡片恢复。用 `CatalogGenerationTests`、`WorkbenchEntryTests` 和 `AXExecutorTests` 检查其他桌面、旧句柄、读回延迟及缺少恢复通知。
+  Screen capture marks minimized windows off screen. A card can restore a tracked off-screen window only after a fresh, unique minimized AX match. Regression cases cover other Spaces, stale handles, delayed reads and missing notifications.
+- 自绘标题栏只拦截可确认的空白区域。OpenCode 开启增强辅助功能时，位置和尺寸的动画可能相互干扰。每次写入后恢复原状态，VoiceOver 运行时跳过此处理。回归入口为 `WorkbenchTitleBarTests`、`AXExecutorTests` 和 `AXWriteOrderTests`。
+  Custom title bars accept verified passive surfaces. In OpenCode, enhanced UI animations could interfere with successive geometry writes. Restore the original attribute after each write and skip the workaround when VoiceOver is active.
+- 本机签名构建沿用 0.1.59 (73)。在副屏的 1662 × 903 主区实测 OpenCode Dev、UGit、WorkBuddy、OpenIDEA，18 次双击、8 次 Dock 切换、4 次最小化后点击右侧卡片均通过。窗口边界采样未见缩放越界，退出后恢复记录已清空。正式镜像覆盖升级、VoiceOver 实机交互和 Intel 未实测。
+  The local signed build still carried 0.1.59 (73). On a secondary display, all 18 double-clicks, 8 Dock switches and 4 sidebar restores passed across the four apps. Sampled zoom frames stayed within the 1662 × 903 main area. The recovery journal cleared on exit. Upgrading from the published disk image, live VoiceOver interaction and Intel hardware remain untested.
+
 ## 0.1.59 (73) — 2026-12-23
 
 - 工作台默认固定主区，切换时复用已确认的窗口位置和静态预览。双击主窗标题栏空白处在主区和上次手调尺寸之间切换。退出时按恢复偏好处理，不让会话内的缩放记忆覆盖原始位置。

@@ -167,6 +167,16 @@ final class WindowCatalog {
 
     func record(for identity: WindowIdentity) -> WindowRecord? { records[identity] }
 
+    // AX 通知可能早于下一轮扫描。点击同一卡片时不能继续使用最小化之前的目录状态。
+    // Keep the write path current between an AX notification and the next discovery pass.
+    func noteMinimized(_ minimized: Bool, for identity: WindowIdentity) {
+        guard var record = records[identity] else { return }
+        record.isMinimized = minimized
+        if minimized { record.capture = .pausedMinimized }
+        else if record.capture == .pausedMinimized { record.capture = .idle }
+        records[identity] = record
+    }
+
     // MARK: - 刷新
 
     /// 一次查询仍在进行时不再叠加；结束后把排队原因合并成一次（方案 §6.7）。
@@ -184,13 +194,18 @@ final class WindowCatalog {
         }
     }
 
-    /// 恢复流程必须基于最新记录做判定，因此它要等这一次查询真正结束。
-    /// 循环等待：合并排队的下一轮查询开始时不能插队并发跑。
-    func refreshAndWait(reason: DiscoveryReason, request: DiscoveryRequest? = nil) async {
-        if let request { outstanding.append(request) }
+    /// 等待会话已请求的目录发布，不额外启动一次无请求的扫描。
+    /// Await the session's discovery without starting an untracked scan.
+    func waitForPendingRefresh() async {
         while isInFlight {
             await withCheckedContinuation { waiters.append($0) }
         }
+    }
+
+    /// 恢复流程必须基于最新记录做判定，因此它要等这一次查询真正结束。
+    func refreshAndWait(reason: DiscoveryReason, request: DiscoveryRequest? = nil) async {
+        if let request { outstanding.append(request) }
+        while isInFlight { await waitForPendingRefresh() }
         isInFlight = true
         await run(reason: reason)
     }
@@ -325,11 +340,23 @@ final class WindowCatalog {
             let entries = freshAX[pid] ?? []
             freshAX[pid] = entries
             let axSnapshots = entries.map(\.snapshot).filter { !$0.isSheetLike }
-            let confidence = WindowMatcher.match(capture: eligible, ax: axSnapshots)
+            // 最小化后 SC 报离屏。只为已跟踪的卡片复核，并且必须匹配本轮已最小化的 AX 窗口。
+            // A minimized window goes off screen. Revalidate tracked cards against fresh minimized AX elements only.
+            let offScreen = eligible.filter { !$0.isOnScreen }
+            let confidence: [WindowIdentity: MatchConfidence]
+            if offScreen.isEmpty {
+                confidence = WindowMatcher.match(capture: eligible, ax: axSnapshots)
+            } else {
+                let hidden = WindowMatcher.match(capture: offScreen, ax: axSnapshots.filter(\.isMinimized))
+                let visible = WindowMatcher.match(capture: eligible.filter(\.isOnScreen),
+                                                  ax: axSnapshots.filter { !$0.isMinimized })
+                confidence = visible.merging(hidden) { visible, _ in visible }
+            }
 
             for snapshot in eligible {
                 let matched = confidence[snapshot.identity] ?? .unmatched
                 let entry = matched.resolvedAXIndex.flatMap { index in entries.first { $0.snapshot.index == index } }
+                guard snapshot.isOnScreen || entry?.snapshot.isMinimized == true else { continue }
                 output.append(makeRecord(snapshot: snapshot,
                                          ax: entry,
                                          confidence: matched,
@@ -401,7 +428,8 @@ final class WindowCatalog {
     private func isIncluded(_ snapshot: CaptureWindowSnapshot) -> Bool {
         let eligibility = WindowEligibilityRules.evaluate(snapshot,
                                                           ownProcessIDs: [ownProcessID],
-                                                          ownWindowIDs: ownWindowIDs)
+                                                          ownWindowIDs: ownWindowIDs,
+                                                          allowOffScreen: records[snapshot.identity] != nil)
         guard eligibility.isIncluded else { return false }
         return !isExcludedBundle(snapshot.bundleID)
     }

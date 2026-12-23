@@ -287,7 +287,8 @@ final class WorkbenchSwitchCoordinator {
                                             context: context,
                                             permit: permit,
                                             activate: false,
-                                            fallbackTarget: plan.mainTargetFrame)
+                                            fallbackTarget: plan.mainTargetFrame,
+                                            followsExternalFocus: intent.followsExternalFocus)
         let moved = enforceDeadline(movePlacement.step)
         report(step: .moveToMain, outcome: moved, identity: intent.to, token: token, context: context)
         guard await proceedOrStop(plan, context: context, after: moved, token: token) else { return }
@@ -603,7 +604,8 @@ final class WorkbenchSwitchCoordinator {
                            context: GeometryOperationContext,
                            permit: GeometryWritePermit,
                            activate: Bool,
-                           fallbackTarget: CGRect, zoom: WorkbenchZoom? = nil) async -> PlacementResult {
+                           fallbackTarget: CGRect, zoom: WorkbenchZoom? = nil,
+                           followsExternalFocus: Bool = false) async -> PlacementResult {
         guard permissions.status.isComplete else {
             return .refused("权限已收回，未写入窗口几何")
         }
@@ -618,7 +620,13 @@ final class WorkbenchSwitchCoordinator {
         // 最小化窗口先解除：拿不到句柄就不谎称"已经展开"（方案 §10.1）。
         var restoredFromMinimized = false
         if record.isMinimized || record.capture == .pausedMinimized {
-            guard let element = catalog.axEntry(for: record)?.element else {
+            guard !followsExternalFocus, context.kind != .promoteCandidate else {
+                return .refused("目标已最小化，停止自动跟随")
+            }
+            guard let element = await catalog.axEntryAfterReview(for: record, budget: Self.interactiveAXBudget,
+                shouldContinue: { permit.isGranted && !self.shouldPreserveExternalFocus(context.transitionToken) })?.element,
+                  permit.isGranted, stillValid(context, token: context.transitionToken),
+                  !shouldPreserveExternalFocus(context.transitionToken) else {
                 return .refused("\(record.applicationName) 的最小化窗口缺少 AX 句柄")
             }
             // 最小化写入与几何写入共用同一条许可：撤销后队列里那笔命令不得再执行（方案 §5.2）。
@@ -633,13 +641,29 @@ final class WorkbenchSwitchCoordinator {
             restoredFromMinimized = true
             // 解除成功就是一条已经发生的副作用：当场登记，之后任何提前返回都要把它收回去（方案 §6.4）。
             sideEffects.append(SideEffect(identity: identity, kind: .minimizeRelease))
+            // 无请求的目录复核不会进入 reducer；部分应用也不发送恢复通知。
+            // Publish the verified AX fact even when the app omits the deminiaturize notification.
+            if stillValid(context, token: context.transitionToken) {
+                onEvent?(.windowMinimized(identity, false))
+            }
             await catalog.refreshAndWait(reason: .windowEvent)
+            // Dock 动画中，屏幕采集可能比 AX 晚一轮才把窗口标为可见。
+            // Screen capture can lag behind AX while the Dock animation finishes.
+            for _ in 0..<3 {
+                guard let current = catalog.record(for: identity),
+                      current.isMinimized || !current.allowsAutoFocus,
+                      permit.isGranted, stillValid(context, token: context.transitionToken),
+                      !shouldPreserveExternalFocus(context.transitionToken) else { break }
+                do { try await Task.sleep(for: .milliseconds(65)) } catch { break }
+                guard permit.isGranted else { break }
+                await catalog.refreshAndWait(reason: .windowEvent)
+            }
             guard let fresh = catalog.record(for: identity) else {
                 await undoMinimizeRelease(identity: identity, context: context,
                                           reason: "解除最小化后目录里找不到该窗口")
                 return PlacementResult(step: .targetGone, geometry: .targetGone)
             }
-            guard fresh.allowsAutoFocus else {
+            guard fresh.allowsAutoFocus, !fresh.isMinimized else {
                 await undoMinimizeRelease(identity: identity, context: context,
                                           reason: "解除最小化后仍不可聚焦")
                 return .refused("解除最小化后该窗口仍不可聚焦")
@@ -661,7 +685,7 @@ final class WorkbenchSwitchCoordinator {
                                       reason: "写前读不到当前 frame")
             return .refused("写前读不到当前 frame，拒绝盲目写入")
         }
-        // 放置能力：可调尺寸窗口的决策只看"可 resize"这一条（策略恒定走 resize+move），
+        // 目录已确认几何可控的窗口可直接按实读矩形决定是否需要移动或缩放，
         // 再单独探测一次可写性纯属多一次跨进程往返（实机每笔 5–20ms，读超时时 0.35s）。
         // 只有固定尺寸/不可移动的窗口才需要这次探测；最终判据仍是写后读回（方案 §6.1、§9.2）。
         let movable: Bool
@@ -702,7 +726,7 @@ final class WorkbenchSwitchCoordinator {
                                                   currentFrame: before,
                                                   isMovable: movable,
                                                   isResizable: resizable,
-                                                  docking: mainAreaDocking)
+                                                  docking: followsExternalFocus ? .fixed : mainAreaDocking)
         }
         guard let planned = decision.targetFrame else {
             // 放不下：不宣布进入主区，A 与两栏保持不动（方案 §9.1）。
@@ -1031,6 +1055,7 @@ final class WorkbenchSwitchCoordinator {
         if record.isMinimized {
             // 已经是用户（或应用自己）想要的最小化状态：状态一致，不再写一次。
             sideEffects.removeAll { $0.identity == identity && $0.kind == .minimizeRelease }
+            if activeContext == context { onEvent?(.windowMinimized(identity, true)) }
             return true
         }
         guard let element = catalog.axEntry(for: record)?.element else {
@@ -1047,6 +1072,7 @@ final class WorkbenchSwitchCoordinator {
             })
         if outcome?.didChange == true {
             sideEffects.removeAll { $0.identity == identity && $0.kind == .minimizeRelease }
+            if activeContext == context { onEvent?(.windowMinimized(identity, true)) }
             recorder.note("已按原样恢复 \(record.applicationName) 的最小化状态（\(reason)）")
             return true
         }

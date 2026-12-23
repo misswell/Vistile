@@ -45,7 +45,27 @@ struct WorkbenchTitleHit {
         return true
     }
 
-    static func resolve(point: CGPoint, timestamp: UInt64, expected: AXUIElement, chrome: Bool) -> Self? {
+    // 自绘标题栏可能由 WebView 或无操作的分组承载。只允许已知应用的空白区域。
+    // Limit custom title hits to passive surfaces in known applications.
+    static func usesCustomTitleBar(_ bundleID: String?) -> Bool {
+        switch bundleID {
+        case "ai.opencode.desktop", "ai.opencode.desktop.dev", "com.tencent.ugit",
+             "com.tencent.workbuddy.mac", "ai.l0ng.openidea": return true
+        default: return false
+        }
+    }
+
+    static func isPassiveTitleSurface(_ point: CGPoint, window: CGRect, surface: CGRect,
+                                      role: String, actions: [String], focused: Bool) -> Bool {
+        guard [kAXGroupRole, "AXWebArea", kAXScrollAreaRole, kAXToolbarRole, kAXSplitGroupRole].contains(role),
+              !focused, !actions.contains(where: { [kAXPressAction, kAXPickAction, kAXConfirmAction].contains($0) }),
+              surface.contains(point), surface.width >= 48, surface.height >= 12,
+              surface.minY <= window.minY + 10, point.y <= window.minY + 40,
+              point.x > window.minX + 86, point.x < window.maxX - 12 else { return false }
+        return true
+    }
+
+    static func resolve(point: CGPoint, timestamp: UInt64, expected: AXUIElement, bundleID: String?) -> Self? {
         func value(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
             var result: CFTypeRef?
             guard AXUIElementCopyAttributeValue(element, key as CFString, &result) == .success else { return nil }
@@ -68,14 +88,17 @@ struct WorkbenchTitleHit {
               let hit else { return nil }
         // 工具栏、未识别的自绘元素和文本均交还原应用。
         var checkTabs = false
+        var customRole: String?
         let window: AXUIElement
         if CFEqual(hit, expected) {
             window = hit
         } else {
             guard let owner = child(hit, kAXWindowAttribute), CFEqual(owner, expected),
                   let role = value(hit, kAXRoleAttribute) as? String else { return nil }
-            if chrome && role == kAXGroupRole {
+            if bundleID == "com.google.Chrome" && role == kAXGroupRole {
                 checkTabs = true
+            } else if usesCustomTitleBar(bundleID), role != kAXStaticTextRole {
+                customRole = role
             } else {
                 guard role == kAXStaticTextRole, let title = child(owner, kAXTitleUIElementAttribute),
                       CFEqual(hit, title) else { return nil }
@@ -93,6 +116,15 @@ struct WorkbenchTitleHit {
               let frame = AXElementValues.rect(position: attribute(4), size: attribute(5)),
               let red = rect(close), let green = rect(zoom),
               isTitlePoint(point, window: frame, close: red, zoom: green) else { return nil }
+        if let customRole {
+            var rawActions: CFArray?
+            guard let surface = rect(hit),
+                  AXUIElementCopyActionNames(hit, &rawActions) == .success,
+                  let actions = rawActions as? [String],
+                  isPassiveTitleSurface(point, window: frame, surface: surface, role: customRole,
+                                        actions: actions, focused: value(hit, kAXFocusedAttribute) as? Bool == true)
+            else { return nil }
+        }
         if checkTabs {
             guard let strip = rect(hit), abs(strip.minY - frame.minY) <= 2, strip.contains(point),
                   let parent = child(hit, kAXParentAttribute),
@@ -131,7 +163,7 @@ final class WorkbenchTitleBarInput {
         let identity: WindowIdentity
         let element: AXUIElement
         let revision: Int
-        var chrome = false
+        var bundleID: String?
         var knownFrames: [CGRect] = []
     }
     typealias HitTest = (Target, CGPoint, UInt64) async -> WorkbenchTitleHit?
@@ -139,7 +171,7 @@ final class WorkbenchTitleBarInput {
 
     init(hitTest: @escaping HitTest = { target, point, time in
         await AXExecutor.shared.submit(pid: target.identity.processID) {
-            WorkbenchTitleHit.resolve(point: point, timestamp: time, expected: target.element, chrome: target.chrome)
+            WorkbenchTitleHit.resolve(point: point, timestamp: time, expected: target.element, bundleID: target.bundleID)
         }
     }) {
         self.hitTest = hitTest

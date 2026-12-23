@@ -23,9 +23,9 @@ public enum MainAreaDocking: String, Hashable, Sendable, CaseIterable {
 /// 主区放置决策（方案 §9.1）。把"能不能进主区、以什么方式进"收敛成一次纯计算，
 /// 宿主只执行算出来的那条路径，不再自行判断尺寸。
 public enum MainPlacementDecision: Hashable, Sendable {
-    /// 可调尺寸：精确占据主区。
+    /// 可调尺寸：仅在需要改变尺寸时写入目标矩形。
     case resizeAndMove(target: CGRect)
-    /// 固定尺寸但可移动：保持**真实原尺寸**，在主区内居中，只走 position 写入路径。
+    /// 保留真实尺寸；位置也正确时宿主可跳过整个写入。
     case moveOnly(origin: CGPoint, originalSize: CGSize)
     /// 不可移动、或原尺寸放不进主区：不宣布进入主区（方案 §9.1）。
     case unavailable(reason: String)
@@ -79,6 +79,20 @@ public enum MainPlacementPolicy {
         guard let frame = currentFrame, frame.width > 0, frame.height > 0 else {
             return .unavailable(reason: "读不到窗口当前位置，暂不调整尺寸")
         }
+        if docking == .fixed {
+            // 已就位的窗口沿用实读矩形，容忍副屏小数坐标的舍入。
+            // Keep an existing fit, including fractional display rounding.
+            if isContained(frame, in: mainRect) {
+                return .moveOnly(origin: frame.origin, originalSize: frame.size)
+            }
+            if isResizable || isMovable {
+                let size = CGSize(width: min(frame.width, mainRect.width),
+                                  height: min(frame.height, mainRect.height))
+                let target = clampedOrigin(of: CGRect(origin: frame.origin, size: size), into: mainRect)
+                if frame.size == size { return .moveOnly(origin: target.origin, originalSize: size) }
+                if isResizable { return .resizeAndMove(target: target) }
+            }
+        }
         if isResizable {
             // 可调窗口不查 isMovable：目录采样会把读取失败折叠成 false，
             // 据此拒绝一个正常窗口比写入失败后补偿更糟（v0.1.41 曾因此让采样异常的
@@ -118,7 +132,7 @@ public enum MainPlacementPolicy {
         guard readBack.width > 0, readBack.height > 0 else {
             return .rejected(reason: "读回尺寸无效：\(RecoveryText.frame(readBack))")
         }
-        if isContained(readBack, in: mainRect), !overlapsRails(readBack, top: topRailRect, side: sideRailRect) {
+        if !needsRedock(readBack: readBack, mainRect: mainRect, topRailRect: topRailRect, sideRailRect: sideRailRect) {
             return .accepted(frame: readBack)
         }
         // 尺寸本身放得进主区：越界只是位置问题，允许一次有界修正。
@@ -127,14 +141,14 @@ public enum MainPlacementPolicy {
             return .rejected(reason: "读回 \(RecoveryText.frame(readBack)) 超出主区 \(RecoveryText.frame(mainRect)) 的尺寸范围")
         }
         let corrected = clampedOrigin(of: readBack, into: mainRect)
-        guard isContained(corrected, in: mainRect), !overlapsRails(corrected, top: topRailRect, side: sideRailRect) else {
+        guard !needsRedock(readBack: corrected, mainRect: mainRect, topRailRect: topRailRect, sideRailRect: sideRailRect) else {
             return .rejected(reason: "修正到 \(RecoveryText.frame(corrected)) 后仍越界或覆盖预览栏")
         }
         return .correctPosition(to: corrected)
     }
 
-    /// 主窗口读回是否已脱离主区（越界或盖住栏）：用户拖动后需要带回。
-    /// 与 `verify` 的接受判据互补：verify 判"写入是否合格"，这里判"要不要发起一次带回"。
+    /// 程序主动放置时的完整边界检查。
+    /// Check all edges for programmatic placement.
     public static func needsRedock(readBack: CGRect,
                                    mainRect: CGRect,
                                    topRailRect: CGRect,
@@ -142,6 +156,15 @@ public enum MainPlacementPolicy {
         guard readBack.width > 0, readBack.height > 0 else { return false }
         return !isContained(readBack, in: mainRect)
             || overlapsRails(readBack, top: topRailRect, side: sideRailRect)
+    }
+
+    /// 手动调整仅在窗口顶边压住顶栏时纠正。程序主动放置仍按四边严格验收。
+    /// Manual placement only snaps back for a top-edge collision. Programmatic writes still verify all edges.
+    public static func needsTopRailCorrection(readBack: CGRect, topRailRect: CGRect) -> Bool {
+        guard readBack.width > 0, readBack.height > 0,
+              !topRailRect.isEmpty, readBack.minY < topRailRect.maxY - containmentTolerance else { return false }
+        let overlap = readBack.intersection(topRailRect)
+        return overlap.width > containmentTolerance && overlap.height > containmentTolerance
     }
 
     // MARK: - 判定细节

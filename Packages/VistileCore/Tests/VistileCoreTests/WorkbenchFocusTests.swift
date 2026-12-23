@@ -66,6 +66,25 @@ final class WorkbenchFocusTests: XCTestCase {
         return try switchPlan(&state, effects)
     }
 
+    func testDockFocusKeepsFittedFrameInEveryDockingMode() throws {
+        for docking in MainAreaDocking.allCases {
+            var (state, records) = try entered()
+            state.policy.mainAreaDocking = docking
+            let target = records[1].identity
+            let small = try XCTUnwrap(state.workbench.snapshot?.mainRect).insetBy(dx: 90, dy: 70)
+                .offsetBy(dx: 35, dy: -15)
+            state.records[target]?.frame = small
+            let effects = Fixtures.dispatch(&state, .externalWindowFocused(target))
+            let plan = try switchPlan(&state, effects)
+            XCTAssertTrue(plan.intent.followsExternalFocus)
+            XCTAssertEqual(plan.placement, .moveOnly(origin: small.origin, originalSize: small.size))
+            XCTAssertEqual(plan.mainTargetFrame, small)
+            commit(&state, plan)
+            XCTAssertEqual(state.workbench.placement.main, target)
+            XCTAssertEqual(state.transactions[target]?.lastProvisionalFrame, small)
+        }
+    }
+
     func testFixedSwitchPreservesOutgoingTransactionAndExitRestoresBoth() throws {
         var (state, records) = try entered()
         state.policy.mainAreaDocking = .fixed

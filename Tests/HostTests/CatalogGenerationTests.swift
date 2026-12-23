@@ -79,6 +79,27 @@ final class CatalogGenerationTests: XCTestCase {
         XCTAssertNil(catalog.axEntry(for: retained!), "新句柄表里不能再按旧索引取到元素")
     }
 
+    func testOffScreenRecoveryRequiresTrackedIdentityAndCurrentMinimizedAXMatch() async throws {
+        let known = HostFixtures.identity(0), otherSpace = HostFixtures.identity(1)
+        let unseen = HostFixtures.identity(2)
+        source.addWindows([0, 1])
+        await catalog.refreshAndWait(reason: .shortcut)
+        source.addWindows([2])
+        source.onScreenReader = { _ in false }
+        source.minimizedReader = { $0 != otherSpace }
+        await catalog.refreshAndWait(reason: .windowEvent)
+        let record = try XCTUnwrap(catalog.record(for: known))
+        XCTAssertTrue(record.isMinimized)
+        XCTAssertTrue(record.allowsAutoFocus)
+        XCTAssertEqual(record.capture, .pausedMinimized)
+        XCTAssertNotNil(catalog.axEntry(for: record))
+        XCTAssertFalse(try XCTUnwrap(catalog.record(for: otherSpace)).allowsAutoFocus)
+        XCTAssertNil(catalog.record(for: unseen))
+        source.publishesAX = false
+        await catalog.refreshAndWait(reason: .windowEvent)
+        XCTAssertFalse(try XCTUnwrap(catalog.record(for: known)).allowsAutoFocus)
+    }
+
     /// 供上面那条用例取句柄的入口：读不到时也不能返回元素。
     func testAXEntryLookupReturnsNothingForTransientRecord() async {
         source.addWindows([0])

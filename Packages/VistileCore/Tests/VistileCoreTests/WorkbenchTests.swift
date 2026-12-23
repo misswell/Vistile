@@ -3230,6 +3230,22 @@ final class WorkbenchTests: XCTestCase {
                                                 isResizable: false, docking: .respectful))
     }
 
+    func testFixedDockingDoesNotGrowOrRecenterFittingWindows() {
+        let main = CGRect(x: -1800, y: 150, width: 1400, height: 800)
+        let small = CGRect(x: -1700, y: 260, width: 650, height: 500)
+        func placement(_ frame: CGRect) -> MainPlacementDecision {
+            MainPlacementPolicy.decide(mainRect: main, currentFrame: frame,
+                                       isMovable: true, isResizable: true, docking: .fixed)
+        }
+        XCTAssertEqual(placement(small), .moveOnly(origin: small.origin, originalSize: small.size))
+        XCTAssertEqual(placement(small.offsetBy(dx: 0, dy: -200)),
+                       .moveOnly(origin: CGPoint(x: -1700, y: 150), originalSize: small.size))
+        XCTAssertEqual(placement(CGRect(x: -1700, y: 100, width: 650, height: 980)),
+                       .resizeAndMove(target: CGRect(x: -1700, y: 150, width: 650, height: 800)))
+        XCTAssertEqual(placement(main.insetBy(dx: -100, dy: -100)).targetFrame, main)
+        XCTAssertEqual(placement(main.offsetBy(dx: 0, dy: -0.5)).targetFrame, main.offsetBy(dx: 0, dy: -0.5))
+    }
+
     /// 越界判定：读回在主区内且不盖栏 → 不需要带回；越界或盖栏 → 需要。
     func testNeedsRedockMatchesContainmentAndRailOverlap() {
         let mainRect = CGRect(x: 0, y: 100, width: 1_200, height: 700)
@@ -3243,6 +3259,20 @@ final class WorkbenchTests: XCTestCase {
         XCTAssertTrue(MainPlacementPolicy.needsRedock(readBack: CGRect(x: 10, y: 790, width: 1_180, height: 680),
                                                       mainRect: mainRect, topRailRect: top, sideRailRect: side),
                       "盖住顶栏要带回")
+    }
+
+    func testManualMovesOnlySnapBackWhenCoveringTopRail() {
+        let top = CGRect(x: 0, y: 30, width: 1400, height: 100)
+        func needsCorrection(x: CGFloat, y: CGFloat) -> Bool {
+            MainPlacementPolicy.needsTopRailCorrection(
+                readBack: CGRect(x: x, y: y, width: 1100, height: 800), topRailRect: top)
+        }
+        XCTAssertFalse(needsCorrection(x: -80, y: 150))
+        XCTAssertFalse(needsCorrection(x: 500, y: 200))
+        XCTAssertFalse(needsCorrection(x: 30, y: 128))
+        XCTAssertFalse(needsCorrection(x: -1600, y: 45))
+        XCTAssertTrue(needsCorrection(x: 30, y: 120))
+        XCTAssertTrue(needsCorrection(x: 0, y: 30))
     }
 
     /// 用户拖出主区后的带回：走与分隔线松手同一条 settle 流（先落盘再写、一次结算）。
