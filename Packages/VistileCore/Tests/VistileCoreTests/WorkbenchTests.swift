@@ -487,24 +487,74 @@ final class WorkbenchTests: XCTestCase {
 
     // MARK: - W05 / W06 关闭与新增
 
-    func testW05ClosingAMiddleCardOnlyLeavesItsSlotEmpty() throws {
+    func testW05ClosingAMiddleCardFillsTheGapInDisplayOrder() throws {
+        var (state, list) = openState(count: 24)
+        enterWorkbench(&state, target: list[0].identity)
+        let layout = try XCTUnwrap(state.workbench.snapshot?.layout)
+        let slots = layout.slotOrder
+        let middle = layout.topSlotCount + 3
+        _ = Fixtures.dispatch(&state, .railCardDragged(from: slots[middle + 1], to: slots[middle + 2]))
+        _ = Fixtures.dispatch(&state, .railScrolled(rail: .side, offset: layout.maxSideScroll))
+        var ordered = slots.compactMap { state.workbench.placement.occupant(at: $0) }
+        let closing = ordered.remove(at: middle)
+        let effects = Fixtures.dispatch(&state, .windowClosed(closing))
+        let presentation = try XCTUnwrap(presentations(effects).last)
+        XCTAssertEqual(presentation.cards.map(\.identity), ordered)
+        XCTAssertEqual(presentation.cards.map(\.slot), Array(slots.prefix(ordered.count)))
+        XCTAssertEqual(presentation.mainIdentity, list[0].identity)
+        XCTAssertEqual(presentation.snapshot.layout.sideSlotCount, layout.sideSlotCount - 1)
+        XCTAssertEqual(presentation.snapshot.sideScrollOffset, presentation.snapshot.layout.maxSideScroll)
+        XCTAssertTrue(persistRailMemories(effects).isEmpty)
+        let shifted = ordered[middle]
+        let plan = try XCTUnwrap(switchPlan(selectRail(&state, identity: shifted)))
+        XCTAssertEqual(plan.intent.railSlot, slots[middle])
+        completeSwitch(&state, token: plan.intent.token)
+        XCTAssertEqual(state.workbench.placement.main, shifted)
+    }
+
+    func testClosingEarlierCardDuringSwitchKeepsTargetAndCompactsAfterCommit() throws {
         var (state, list) = openState(count: 8)
         enterWorkbench(&state, target: list[0].identity)
-        let before = state.workbench.placement.occupants
-        let closing = list[3].identity
-        let slot = try XCTUnwrap(state.workbench.placement.slot(of: closing))
+        let slots = try XCTUnwrap(state.workbench.snapshot?.layout.slotOrder)
+        let ordered = slots.compactMap { state.workbench.placement.occupant(at: $0) }
+        let plan = try XCTUnwrap(switchPlan(selectRail(&state, identity: ordered[5])))
+        _ = Fixtures.dispatch(&state, .windowClosed(ordered[2]))
+        completeSwitch(&state, token: plan.intent.token)
+        XCTAssertEqual(state.workbench.placement.main, ordered[5])
+        XCTAssertEqual(state.workbench.placement.slot(of: ordered[5]), slots[4])
+        XCTAssertEqual(state.workbench.placement.slot(of: ordered[7]), slots[6])
+    }
 
-        let effects = Fixtures.dispatch(&state, .windowClosed(closing))
-        XCTAssertNil(state.workbench.placement.occupant(at: slot), "原格变空")
-        for (otherSlot, identity) in before where identity != closing {
-            XCTAssertEqual(state.workbench.placement.occupant(at: otherSlot), identity, "后面的卡片不得前移")
-        }
-        XCTAssertEqual(state.workbench.placement.main, list[0].identity, "关闭卡片不动主窗口")
-        XCTAssertEqual(state.workbench.placement.occupants.count, before.count - 1)
+    func testMovingToSpareSlotAndClosingMultipleWindowsLeavesNoInternalGaps() throws {
+        var (state, list) = openState(count: 8)
+        enterWorkbench(&state, target: list[0].identity)
+        let slots = try XCTUnwrap(state.workbench.snapshot?.layout.slotOrder)
+        let ordered = slots.compactMap { state.workbench.placement.occupant(at: $0) }
+        let last = try XCTUnwrap(slots.last)
+        XCTAssertNil(state.workbench.placement.occupant(at: last))
+        _ = Fixtures.dispatch(&state, .railCardDragged(from: slots[2], to: last))
+        var expected = ordered
+        expected.append(expected.remove(at: 2))
+        XCTAssertEqual(slots.prefix(expected.count).compactMap { state.workbench.placement.occupant(at: $0) }, expected)
+        let removed = Set([ordered[1], ordered[5]])
+        try updateCatalog(&state, records: list.filter { !removed.contains($0.identity) })
+        expected.removeAll { removed.contains($0) }
+        XCTAssertEqual(slots.prefix(expected.count).compactMap { state.workbench.placement.occupant(at: $0) }, expected)
+        XCTAssertEqual(state.workbench.placement.memberCount, expected.count)
+    }
 
-        let presentation = try XCTUnwrap(presentations(effects).last)
-        XCTAssertTrue(presentation.emptySlots.contains(slot), "空格要在展示事实里保留自己的 slot")
-        XCTAssertEqual(presentation.totalCount, 7)
+    func testReentryCompactsWindowsRemovedByOverviewRefresh() throws {
+        var (state, list) = openState(count: 24)
+        enterWorkbench(&state, target: list[0].identity)
+        let slots = try XCTUnwrap(state.workbench.snapshot?.layout.slotOrder)
+        let closing = try XCTUnwrap(state.workbench.placement.occupant(at: slots[3]))
+        let successor = try XCTUnwrap(state.workbench.placement.occupant(at: slots[4]))
+        try returnToOverview(&state)
+        try updateCatalog(&state, records: list.filter { $0.identity != closing })
+        enterWorkbench(&state, target: list[0].identity)
+        XCTAssertEqual(state.workbench.placement.occupant(at: slots[3]), successor)
+        XCTAssertNil(state.workbench.placement.slot(of: closing))
+        XCTAssertEqual(state.workbench.placement.memberCount, 23)
     }
 
     func testW06NewWindowFillsVacancyThenAppendsWithoutStealingMain() throws {
@@ -2158,6 +2208,7 @@ final class WorkbenchTests: XCTestCase {
         let b = list[1].identity
         enterWorkbench(&state, target: a)
         XCTAssertNil(state.transactions[b]?.lastProvisionalFrame)
+        let aSlot = try XCTUnwrap(state.workbench.placement.slot(of: a))
         let bSlot = try XCTUnwrap(state.workbench.placement.slot(of: b))
         XCTAssertEqual(state.workbench.placement.occupant(at: bSlot), b, "B 一开始就占着自己的格")
 
@@ -2180,8 +2231,8 @@ final class WorkbenchTests: XCTestCase {
 
         completeSwitch(&state, token: plan.intent.token)
         XCTAssertEqual(state.workbench.placement.main, b, "替补提交后成为主窗口")
-        XCTAssertEqual(state.workbench.placement.slot(of: b), bSlot, "替补成为主窗口后仍保留原 slot")
-        XCTAssertEqual(state.workbench.placement.occupant(at: bSlot), b)
+        XCTAssertEqual(state.workbench.placement.slot(of: b), aSlot, "B 补到 A 的位置，成为主窗口后不再移动")
+        XCTAssertEqual(state.workbench.placement.occupant(at: aSlot), b)
         XCTAssertNil(state.workbench.placement.slot(of: a), "关闭的旧主窗口必须从 slot 清除")
         XCTAssertTrue(state.workbench.placement.maintainsInvariants)
         XCTAssertEqual(state.workbench.placement.members.count, 3)
@@ -2190,17 +2241,17 @@ final class WorkbenchTests: XCTestCase {
     /// A27（方案 §10、§18）：替补在日志/写入/激活任一环节失败，只要补偿事实把候选送回操作前位置，
     /// 结果都必须是「候选留 slot、主区空、还能手动选 C」——不能因为失败本身就把会话锁进 recoveryRequired。
     func testFailedPromotionLeavesCandidateInSlotAndKeepsMainSelectable() throws {
-        // (a) 落盘失败：一次都不写，主区空、B 还在原格。
+        // (a) 落盘失败：一次都不写，主区空、B 仍在补位后的格子。
         var (s1, list1) = openState(count: 4)
         let b1 = list1[1].identity
         enterWorkbench(&s1, target: list1[0].identity)
-        let bSlot1 = try XCTUnwrap(s1.workbench.placement.slot(of: b1))
         let closed1 = closeAndResolve(&s1, identity: list1[0].identity)
+        let bSlot1 = try XCTUnwrap(s1.workbench.placement.slot(of: b1))
         let request1 = try XCTUnwrap(prepareRequests(closed1).first)
         let failed1 = rejectPrepare(&s1, request1)
         XCTAssertFalse(hasSettleEffects(failed1), "落盘没成功就不许开始替补写入：\(failed1)")
         XCTAssertNil(s1.workbench.placement.main, "主区继续空")
-        XCTAssertEqual(s1.workbench.placement.occupant(at: bSlot1), b1, "B 留在原 slot")
+        XCTAssertEqual(s1.workbench.placement.occupant(at: bSlot1), b1, "B 保留补位后的卡位")
         XCTAssertNil(s1.workbench.recoveryRequired, "一次 AX 都没写，几何没有任何未知：不该要求恢复")
         XCTAssertTrue(s1.workbench.acceptsNewOrdinaryOperation, "还能再手动选别人")
         let manual1 = selectRail(&s1, identity: list1[2].identity)
@@ -2213,8 +2264,8 @@ final class WorkbenchTests: XCTestCase {
             var (state, list) = openState(count: 4)
             let b = list[1].identity
             enterWorkbench(&state, target: list[0].identity)
-            let bSlot = try XCTUnwrap(state.workbench.placement.slot(of: b))
             let closed = closeAndResolve(&state, identity: list[0].identity)
+            let bSlot = try XCTUnwrap(state.workbench.placement.slot(of: b))
             let plan = try XCTUnwrap(switchPlan(confirmJournal(&state, closed)))
             XCTAssertTrue(plan.intent.isPromotion)
             // B 从未被写过：操作前事实就是目录里的真实矩形，补偿回位按它核对。
@@ -2542,8 +2593,8 @@ final class WorkbenchTests: XCTestCase {
         var (state, list) = openState(count: 4)
         let a = list[0].identity, b = list[1].identity, c = list[2].identity
         enterWorkbench(&state, target: a)
-        let bSlot = try XCTUnwrap(state.workbench.placement.slot(of: b))
         let closed = closeAndResolve(&state, identity: a)
+        let bSlot = try XCTUnwrap(state.workbench.placement.slot(of: b))
         let promotion = try XCTUnwrap(prepareRequests(closed).first)
         XCTAssertEqual(promotion.context.kind, .promoteCandidate)
         XCTAssertNotNil(state.workbench.armed, "替补正等着落盘确认")
@@ -2554,7 +2605,7 @@ final class WorkbenchTests: XCTestCase {
         XCTAssertNotNil(state.workbench.placement.slot(of: b), "让位期间 B 一步都没被写过")
         completeSwitch(&state, token: manualPlan.intent.token)
         XCTAssertEqual(state.workbench.placement.main, c)
-        XCTAssertEqual(state.workbench.placement.occupant(at: bSlot), b, "让位不等于搬家：B 一直没动")
+        XCTAssertEqual(state.workbench.placement.occupant(at: bSlot), b, "手动选择不改变 B 补位后的卡位")
         XCTAssertNil(state.workbench.pendingRailSelection, "最新意图已经落地，不许留下排队")
 
         // 迟到的替补落盘回执必须整体作废，不能再启一次写入。

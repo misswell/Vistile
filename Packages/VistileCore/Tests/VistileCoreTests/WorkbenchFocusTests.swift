@@ -304,9 +304,10 @@ final class WorkbenchFocusTests: XCTestCase {
         XCTAssertEqual(plan.intent.to, records[4].identity)
         XCTAssertNil(plan.intent.from)
         commit(&state, plan)
-        for (slot, identity) in homes where identity != records[2].identity {
-            XCTAssertEqual(state.workbench.placement.occupant(at: slot), identity)
-        }
+        let slots = homes.keys.sorted()
+        let survivors = slots.compactMap { homes[$0] }.filter { $0 != records[2].identity }
+        XCTAssertEqual(slots.compactMap { state.workbench.placement.occupant(at: $0) }, survivors)
+        XCTAssertEqual(state.workbench.placement.occupants.keys.sorted(), Array(slots.dropLast()))
         XCTAssertFalse(state.workbench.recentMainIdentities.contains(records[2].identity))
     }
 
@@ -325,15 +326,18 @@ final class WorkbenchFocusTests: XCTestCase {
         XCTAssertFalse(plan.intent.followsExternalFocus)
     }
 
-    func testClosingMainThenFocusingAnotherDisplayYieldsInsteadOfPromotingMRU() throws {
+    func testClosingMainThenFocusingAnotherDisplayKeepsWorkbenchWithoutPromotingMRU() throws {
         var (state, records) = try entered()
         state.records[records[2].identity]?.displayID = 2
         _ = Fixtures.dispatch(&state, .windowClosed(records[0].identity))
         let effects = Fixtures.dispatch(&state, .workbenchReplacementResolved(closed: records[0].identity,
                                                                               candidate: records[2].identity))
-        XCTAssertFalse(state.phase.isVisible)
+        XCTAssertEqual(state.mode, .workbench)
+        XCTAssertTrue(state.phase.isVisible)
+        XCTAssertNil(state.workbench.pendingReplacement)
+        XCTAssertNil(state.workbench.placement.main)
         XCTAssertNil(state.workbench.armed)
-        XCTAssertTrue(effects.contains(.hideWorkbench))
+        XCTAssertFalse(effects.contains(.hideWorkbench))
     }
 
     func testSlotFallbackSkipsMinimizedSheetRestrictedAndAmbiguousWindows() throws {
@@ -464,12 +468,25 @@ final class WorkbenchFocusTests: XCTestCase {
         XCTAssertFalse(effects.contains { if case .restoreAll = $0 { return true }; return false })
     }
 
-    func testDifferentDisplayOrHardRestrictionSafelyExitsWithActionableHint() throws {
-        for restriction in 0..<4 {
+    func testOtherDisplayFocusPreservesMainAndQueuedLocalSelection() throws {
+        var (state, records) = try entered()
+        let remote = records[3].identity
+        state.records[remote]?.displayID = 2
+        XCTAssertTrue(Fixtures.dispatch(&state, .externalWindowFocused(remote)).isEmpty)
+        XCTAssertEqual(state.workbench.placement.main, records[0].identity)
+        XCTAssertEqual(state.mode, .workbench)
+        _ = try select(&state, records[1].identity)
+        _ = Fixtures.dispatch(&state, .externalWindowFocused(records[2].identity))
+        state.records[remote]?.restriction = .nativeFullscreen
+        XCTAssertTrue(Fixtures.dispatch(&state, .externalWindowFocused(remote)).isEmpty)
+        XCTAssertEqual(state.workbench.pendingExternalFocus, records[2].identity)
+    }
+
+    func testLocalHardRestrictionSafelyExitsWithActionableHint() throws {
+        for restriction in 1..<4 {
             var (state, records) = try entered()
             let target = records[1].identity
             switch restriction {
-            case 0: state.records[target]?.displayID = 2
             case 1: state.records[target]?.restriction = .nativeFullscreen
             case 2: state.records[target]?.isMovable = false
             default: state.records[target]?.confidence = .unmatched

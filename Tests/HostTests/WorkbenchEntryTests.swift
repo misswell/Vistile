@@ -491,6 +491,28 @@ final class WorkbenchEntryTests: XCTestCase {
         XCTAssertNil(settings.workbenchRailSizes(for: "display-a").sideWidth)
     }
 
+    func testOtherDisplayDesktopClickCancelsStaleLocalFocusRead() throws {
+        let coordinator = makeCoordinator()
+        coordinator.activateApplication = {}
+        coordinator.frontmostProcessID = { nil }
+        coordinator.toggleOverview()
+        try waitForVisibleOverview()
+        let a = HostFixtures.identity(0), b = HostFixtures.identity(1)
+        try overviewView().onAction?(.cardClicked(a))
+        waitUntil(timeout: 5) { coordinator.state.mode == .workbench }
+        let active = try XCTUnwrap(coordinator.state.workbench.snapshot?.displayID)
+        writer.setExternalFocus(try XCTUnwrap(catalogSource.element(for: b)), pid: b.processID)
+        coordinator.frontmostProcessID = { b.processID }
+        coordinator.requestWorkbenchFocusFollow()
+        XCTAssertTrue(coordinator.noteWorkbenchClick(displayID: active &+ 1, pid: b.processID))
+        coordinator.requestWorkbenchFocusFollow()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        XCTAssertEqual(coordinator.state.mode, .workbench)
+        XCTAssertEqual(coordinator.state.workbench.placement.main, a)
+        XCTAssertNil(coordinator.state.workbench.mainSwitch.intent)
+        XCTAssertFalse(coordinator.noteWorkbenchClick(displayID: active, pid: b.processID))
+    }
+
     func testConfirmedClickBypassesEchoOnlyForMatchingWindow() throws {
         let coordinator = makeCoordinator()
         coordinator.activateApplication = {}

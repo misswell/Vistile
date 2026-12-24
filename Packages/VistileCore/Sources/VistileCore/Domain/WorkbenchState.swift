@@ -123,7 +123,8 @@ public struct WorkbenchPlacement: Hashable, Sendable {
         return true
     }
 
-    /// 关闭窗口：它占的 slot 变空，后面的卡片不前移（方案 §6.2）。
+    /// 先移除关闭的窗口，等切换不再依赖旧卡位后补位。
+    /// Remove the closed window before compacting slots that a switch may still reference.
     @discardableResult
     public mutating func vacate(_ identity: WindowIdentity) -> Bool {
         let home = slot(of: identity)
@@ -147,9 +148,20 @@ public struct WorkbenchPlacement: Hashable, Sendable {
         return true
     }
 
+    /// 按当前显示顺序补位，保留手动排序和固定偏好。
+    /// Pack cards in display order without rewriting user preferences.
+    mutating func compactSlots(in order: [RailSlotID]) {
+        let members = occupants.sorted { $0.key < $1.key }.map(\.value)
+        guard order.count >= members.count else { return }
+        let packed = Dictionary(uniqueKeysWithValues: zip(order, members))
+        guard packed != occupants else { return }
+        occupants = packed
+        revision += 1
+    }
+
     /// 用户主动整理：压缩空位并按算好的身份顺序重新分配（方案 §4.4、§6.2）。
     /// `ordered` 由 reducer 给出（固定在顶部的优先占顶栏，其余按总览稳定顺序）；
-    /// 这是唯一会重排轨道的动作，顺带把结果写进顺序偏好（键是应用级 preferenceKey）。
+    /// 这是唯一会把整理结果写进顺序偏好的动作（键是应用级 preferenceKey）。
     public mutating func reorganize(slotOrder: [RailSlotID],
                                     ordered: [WindowIdentity],
                                     keys: [WindowIdentity: String]) {
@@ -338,6 +350,7 @@ public struct WorkbenchState: Hashable, Sendable {
     public var preferredDisplayID: UInt32?
     var zoomMemory: [WindowIdentity: WorkbenchZoomMemory] = [:]
     public var placement = WorkbenchPlacement()
+    var needsRailCompaction = false
     public var side: RailSide = .right
     /// 分隔线拖动后的偏好（原始值，布局时按可用区 clamp）；写盘由宿主在拖动结束时做（方案 §11.2、§16）。
     public var topHeightPreference: CGFloat?
@@ -445,6 +458,7 @@ public struct WorkbenchState: Hashable, Sendable {
     /// 滚动上下文按既定偏好保留：下次打开入口仍是总览，但回到工作台不该从 0 开始（方案 §12）。
     public mutating func resetForHiddenSession() {
         placement.resetForHiddenSession()
+        needsRailCompaction = false
         activeDisplayID = nil
         savedScrollOffsets = nil
         snapshot = nil

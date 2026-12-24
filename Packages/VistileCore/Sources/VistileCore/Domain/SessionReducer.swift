@@ -780,7 +780,8 @@ public enum SessionReducer {
             guard record.slot != nil, record.capture == .idle else { return nil }
             return record.identity
         }
-        // 工作台：新窗口填空/追加，关闭的 slot 留空，不抢主、不重排（方案 §6.2）。
+        // 工作台独立补位，不改变冻结的总览网格。
+        // Workbench compaction does not move the frozen overview cells.
         let workbenchEffects = WorkbenchReducer.syncCatalog(&state, generation: request.generation)
 
         var effects: [SessionEffect] = []

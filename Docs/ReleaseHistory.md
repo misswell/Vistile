@@ -1,5 +1,12 @@
 # Vistile
 
+## 0.1.68-beta.1 (83) — 2026-12-24
+
+- 工作台关闭窗口或拖动卡片留下空位时，后续卡片按原顺序补位。切换进行中会等切换结束，并按窗口身份匹配排队的点击。
+  Workbench cards close gaps in order after a window closes or a card moves. During a switch, compaction waits for completion and preserves queued selections by window identity.
+- 点击另一块屏幕的窗口或桌面时保留工作台。仍可在工作台中手动选择另一屏的窗口。
+  Clicking a window or the desktop on another display keeps the workbench open. Manual cross-display selection remains available.
+
 ## 0.1.67 (82) — 2026-12-24
 
 - 「错位回廊」此前仅在本地试用，更新到 0.1.66 后会显示旧图标。正式版现已包含原有的单色模板图标。

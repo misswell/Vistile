@@ -15,7 +15,8 @@ public enum WorkbenchReducer {
 
     static func reduce(_ state: inout SessionState, _ event: SessionEvent) -> [SessionEffect]? {
         guard let effects = reduceEvent(&state, event) else { return nil }
-        return effects + consumePendingIntent(&state)
+        let updated = compactRailsIfReady(&state) ? layoutEffects(state) : []
+        return effects + updated + consumePendingIntent(&state)
     }
 
     private static func reduceEvent(_ state: inout SessionState, _ event: SessionEvent) -> [SessionEffect]? {
@@ -185,23 +186,27 @@ public enum WorkbenchReducer {
                                   followsExternalFocus: pending.followsExternalFocus)
     }
 
+    private static func isOnOtherDisplay(_ state: SessionState, identity: WindowIdentity) -> Bool {
+        guard let record = state.records[identity],
+              let displayID = state.workbench.activeDisplayID ?? state.workbench.snapshot?.displayID
+                ?? state.workbench.armed?.staged.snapshot?.displayID,
+              record.displayID != displayID else { return false }
+        // 中文：手动跨屏切换提交后，目录可能还没刷新，用主窗口实际读回的位置确认。
+        // English: A committed manual move may precede catalog refresh. Trust the main window's readback.
+        guard state.phase == .focused(target: identity), state.workbench.placement.main == identity,
+              let transaction = state.transactions[identity],
+              transaction.operationBeforeDisplayID == record.displayID,
+              transaction.provisionalDisplayID == displayID,
+              let readBack = transaction.lastProvisionalFrame else { return true }
+        return !isMainAreaTrustworthy(state, readBack: readBack)
+    }
+
     private static func focusRestriction(_ state: SessionState, identity: WindowIdentity) -> String? {
         guard let record = state.records[identity] else {
             return "无法唯一定位外部窗口；请重新打开总览后选择可控制的窗口。"
         }
-        let displayID = state.workbench.activeDisplayID ?? state.workbench.snapshot?.displayID
-            ?? state.workbench.armed?.staged.snapshot?.displayID
-        // 中文：跨屏切换提交后，主窗口的焦点确认可能先于目录刷新。仅在事务读回已落入主区时容忍旧屏号。
-        // English: Focus can precede catalog refresh after a cross-display switch. Trust only the committed main's readback.
-        if record.displayID != displayID {
-            guard state.phase == .focused(target: identity), state.workbench.placement.main == identity,
-                  let transaction = state.transactions[identity],
-                  transaction.operationBeforeDisplayID == record.displayID,
-                  transaction.provisionalDisplayID == displayID,
-                  let readBack = transaction.lastProvisionalFrame,
-                  isMainAreaTrustworthy(state, readBack: readBack) else {
-                return "外部窗口位于其他显示器；请在该屏重新打开工作台，或先将窗口移回当前屏幕。"
-            }
+        if isOnOtherDisplay(state, identity: identity) {
+            return "外部窗口位于其他显示器；请在该屏重新打开工作台，或先将窗口移回当前屏幕。"
         }
         guard !record.isMinimized else {
             return "外部窗口已最小化；请先通过系统恢复窗口，再重新打开工作台。"
@@ -227,6 +232,7 @@ public enum WorkbenchReducer {
         let switching = state.workbench.mainSwitch.isBusy ? state.workbench.mainSwitch.intent?.to
             : state.workbench.armed?.staged.mainSwitch.intent?.to
         if identity == entering || identity == switching { return [] }
+        guard !isOnOtherDisplay(state, identity: identity) else { return [] }
         clearPendingFocus(&state)
         if focusOperationIsBusy(state), state.workbench.recoveryRequired == nil {
             state.workbench.pendingExternalFocus = identity
@@ -1251,8 +1257,13 @@ public enum WorkbenchReducer {
         guard state.mode == .workbench, !state.workbench.mainSwitch.isBusy,
               state.workbench.modeTransition == .idle else { return [] }
         var placement = state.workbench.placement
+        let movesToEmptySlot = placement.occupant(at: to) == nil
         guard placement.swapSlots(from, to) else { return [] }
         state.workbench.placement = placement
+        if movesToEmptySlot {
+            state.workbench.needsRailCompaction = true
+            compactRailsIfReady(&state)
+        }
         return layoutEffects(state)
     }
 
@@ -1578,7 +1589,7 @@ public enum WorkbenchReducer {
         return layoutEffects(state) + [persistRailMemory(state)]
     }
 
-    /// 用户主动「整理轨道」：这是唯一允许重排已放置窗口的动作（方案 §4.4）。
+    /// 用户主动「整理轨道」时才按固定偏好重新排序。
     /// 它只重排投影与占用，绝不写真实窗口几何，因此不需要日志闸门。
     private static func organizeRail(_ state: inout SessionState) -> [SessionEffect] {
         guard state.mode == .workbench, !state.workbench.mainSwitch.isBusy,
@@ -1735,12 +1746,38 @@ public enum WorkbenchReducer {
 
     // MARK: - 目录同步与窗口关闭
 
-    /// 中文：关闭只清理该卡位；主区留空，等待宿主读取系统焦点后再选择一次。
-    /// English: Closure vacates only this slot; leave main empty until host system-focus resolution.
+    /// 切换和动画仍使用旧卡位，结束后再补位，并按窗口身份更新已排队的点击。
+    /// Keep in-flight slot references stable and remap queued clicks by identity after compaction.
+    @discardableResult
+    private static func compactRailsIfReady(_ state: inout SessionState) -> Bool {
+        guard state.workbench.needsRailCompaction, state.mode == .workbench,
+              !focusOperationIsBusy(state), let snapshot = state.workbench.snapshot else { return false }
+        state.workbench.needsRailCompaction = false
+        state.workbench.placement.compactSlots(in: snapshot.layout.slotOrder)
+        if let pending = state.workbench.pendingRailSelection,
+           let slot = state.workbench.slot(of: pending.identity) {
+            state.workbench.pendingRailSelection = WorkbenchPendingSelection(
+                identity: pending.identity, slot: slot, followsExternalFocus: pending.followsExternalFocus)
+        }
+        // 移除滚动区末尾多出的空格，只有滚动越界时才调整偏移。
+        // Trim overflow slots and clamp scrolling only when the old offset exceeds the new bounds.
+        let layout = snapshot.layout.extending(sideSlots: maxSideOrdinal(state.workbench.placement) + 1)
+        if layout != snapshot.layout {
+            state.workbench.layoutRevision += 1
+            state.workbench.snapshot = WorkbenchLayoutSnapshot(
+                displayID: snapshot.displayID, layout: layout, topScrollOffset: snapshot.topScrollOffset,
+                sideScrollOffset: snapshot.sideScrollOffset, revision: state.workbench.layoutRevision)
+            state.workbench.saveScrollOffsets()
+        }
+        return true
+    }
+
     static func handleWindowClosed(_ state: inout SessionState, identity: WindowIdentity) -> [SessionEffect] {
         state.workbench.recentMainIdentities.removeAll { $0 == identity }
         let wasMain = state.workbench.placement.main == identity
-        state.workbench.placement.vacate(identity)
+        if state.workbench.placement.vacate(identity) {
+            state.workbench.needsRailCompaction = true
+        }
         if state.workbench.pendingRailSelection?.identity == identity {
             state.workbench.pendingRailSelection = nil
             state.workbench.pendingReplacement = nil
@@ -1753,6 +1790,7 @@ public enum WorkbenchReducer {
                                                                 identity: identity, mutation: .remove(identity))))
         }
         effects += handleUnavailableTarget(&state, identity: identity, reason: "窗口已关闭")
+        compactRailsIfReady(&state)
         if wasMain, state.mode == .workbench {
             effects += requestReplacement(&state, identity: identity)
         }
@@ -1835,6 +1873,10 @@ public enum WorkbenchReducer {
             state.workbench.pendingReplacement = nil
             return []
         }
+        if let candidate, isOnOtherDisplay(state, identity: candidate) {
+            state.workbench.pendingReplacement = nil
+            return []
+        }
         if let candidate, let record = state.records[candidate], !record.isMinimized,
            record.axSnapshot?.isSheetLike != true,
            let reason = focusRestriction(state, identity: candidate) {
@@ -1895,7 +1937,8 @@ public enum WorkbenchReducer {
         return relinquishWorkbenchFocus(&state) + [.presentHint(.workbenchSwitchFailed(reason))] + layoutEffects(state)
     }
 
-    /// 目录回来后的轨道同步：关闭的留空，新窗口填空或尾部追加（方案 §6.2、§4.4.7）。
+    /// 关闭后顺序补位，新窗口使用剩余空格或追加到尾部。
+    /// Compact after closures, then fill spare slots or append new windows.
     static func syncCatalog(_ state: inout SessionState, generation _: UInt64) -> [SessionEffect] {
         guard state.phase.isVisible, isEngaged(state) else { return [] }
         var effects: [SessionEffect] = []
@@ -1945,8 +1988,16 @@ public enum WorkbenchReducer {
             placement = fresh
             return extended
         }
+        // 总览期间目录也可能删除窗口，重入动画和最终布局必须使用相同的补位顺序。
+        // Reconcile closures during overview before both the entry animation and its commit.
+        for identity in placement.members where state.records[identity] == nil {
+            placement.vacate(identity)
+        }
         placement.setMain(target)
-        return fillRailOccupants(&placement, state: state, layout: layout)
+        let order = extendedSlotOrder(layout: layout, needed: placement.occupants.count)
+        placement.compactSlots(in: order)
+        let packed = layout.extending(sideSlots: maxSideOrdinal(placement) + 1)
+        return fillRailOccupants(&placement, state: state, layout: packed)
     }
 
     /// 把还没有轨道位置的展示成员放进空格；没有空格就在侧栏尾部追加逻辑 slot（方案 §6.2、§11）。

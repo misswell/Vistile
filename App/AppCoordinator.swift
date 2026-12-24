@@ -74,6 +74,7 @@ final class AppCoordinator {
     private var workbenchMouseMonitor: Any?
     private var clickConfirmation: Task<Void, Never>?
     private var dockClickAt: CFTimeInterval?
+    private var otherDisplayClick: (pid: pid_t, time: CFTimeInterval)?
     private var focusFollowRevision: UInt64 = 0
     /// 最近一次由我们自己发出的激活/置前时刻：这段时间内的焦点通知是我们的回声，不是用户意图。
     private var selfActivationStamp: CFTimeInterval = 0
@@ -753,6 +754,8 @@ final class AppCoordinator {
             self.clickConfirmation?.cancel()
             self.dockClickAt = nil
             let pid = pid_t(truncatingIfNeeded: cg.getIntegerValueField(.eventTargetUnixProcessID))
+            let screen = self.catalog.mapper.displays.first { $0.frame.contains(cg.location) }
+            if self.noteWorkbenchClick(displayID: screen?.id, pid: pid) { return }
             if pid > 0, NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.dock" {
                 self.dockClickAt = CACurrentMediaTime()
                 return
@@ -770,7 +773,20 @@ final class AppCoordinator {
         }
     }
 
+    // 点击另一屏桌面时，访达可能报告本屏旧窗口。取消在途查询，只忽略这次点击的激活通知。
+    // Finder may report a stale local window after a remote desktop click. Ignore its activation burst.
+    func noteWorkbenchClick(displayID: UInt32?, pid: pid_t) -> Bool {
+        otherDisplayClick = nil
+        guard let displayID, let active = state.workbench.activeDisplayID ?? state.workbench.snapshot?.displayID,
+              displayID != active else { return false }
+        otherDisplayClick = (pid, CACurrentMediaTime())
+        focusFollowTask?.cancel()
+        focusFollowRevision &+= 1
+        return true
+    }
+
     private func stopWorkbenchInput() {
+        otherDisplayClick = nil
         titleBarInput.stop()
         cancelMainRedock()
         railMeasurement = nil
@@ -815,6 +831,8 @@ final class AppCoordinator {
 
     func requestWorkbenchFocusFollow() {
         guard canFollowWorkbenchFocus else { return }
+        if let click = otherDisplayClick, CACurrentMediaTime() - click.time < 0.45,
+           click.pid > 0, click.pid == frontmostProcessID() { return }
         // 回声与节流：我们自己刚激活过目标应用（进入/交换的 confirmActivation），
         // 紧随其后的焦点通知是我们造成的；同一次会话里连续跟随也要有最小间隔，
         // 否则 A/B 两个窗口会互相把对方当成"用户切过去了"，界面来回翻。
