@@ -1,5 +1,12 @@
 # Vistile
 
+## 0.1.67 (82) — 2026-12-24
+
+- 「错位回廊」此前仅在本地试用，更新到 0.1.66 后会显示旧图标。正式版现已包含原有的单色模板图标。
+  The offset corridor icon was previously available only in a local build. Updating to 0.1.66 brought back the old icon. The release now includes the original monochrome template.
+- 回归入口为 `WorkbenchEntryTests.testMenuBarIconUsesOffsetCorridorTemplate` 和 `testHiddenStatusHintSurfacesInTheMenuBar`。检查中央折线、错位的两端、模板属性和菜单首行提示。实机升级后仍需核对深浅色菜单栏、图标右侧留白和原有权限。
+  Check the center stroke, staggered ends, template rendering and status text in the first menu row. Live upgrade checks still include light and dark menu bars, spacing beside the icon and retained permissions.
+
 ## 0.1.66 (81) — 2026-12-24
 
 - 主窗口拖动后遮挡顶栏时，用松手后的实际位置计算最短修正，避免跳回旧停靠位置。三种停靠模式都只在横向越界时调整横坐标，尺寸能放下时只写位置。排队期间发生新拖动时取消过期修正。

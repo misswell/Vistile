@@ -322,33 +322,39 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func quit() { NSApp.terminate(nil) }
 
-    /// 图标以窗口外框、顶栏和左侧栏表达工作台，保持单色 template 造型。
+    /// 「错位回廊」：外方框与内部折线穿插错位，表达窗口总览与工作台回廊。
+    /// 纯线条、单色 template 造型，自动适配深浅色菜单栏。
     static func menuBarIcon(canvas: CGFloat = 18) -> NSImage {
         let image = NSImage(size: NSSize(width: canvas, height: canvas))
         image.lockFocus()
         NSColor.black.setStroke()
 
-        let window = CGRect(x: (canvas - 14.5) / 2,
-                            y: (canvas - 12.5) / 2,
-                            width: 14.5,
-                            height: 12.5)
-        let outline = NSBezierPath(roundedRect: window, xRadius: 2.5, yRadius: 2.5)
-        outline.lineWidth = 1.5
-        outline.stroke()
+        let scale = canvas / 18
+        NSGraphicsContext.current?.cgContext.scaleBy(x: scale, y: scale)
 
-        // 顶栏一条分隔线，下面只保留短左侧栏线，让右下主窗口保持完整留白。
-        let headerY = window.maxY - 3
-        let header = NSBezierPath()
-        header.lineWidth = 1.5
-        header.move(to: CGPoint(x: window.minX + 1.25, y: headerY))
-        header.line(to: CGPoint(x: window.maxX - 1.25, y: headerY))
-        header.stroke()
+        func strokePath(_ path: NSBezierPath) {
+            path.lineWidth = 1.8
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            path.stroke()
+        }
 
-        let sidebar = NSBezierPath()
-        sidebar.lineWidth = 1.5
-        sidebar.move(to: CGPoint(x: window.minX + 4, y: window.minY + 1.5))
-        sidebar.line(to: CGPoint(x: window.minX + 4, y: headerY))
-        sidebar.stroke()
+        // 外方框：四角小圆角，留出内部回廊的呼吸空间。
+        let outer = NSBezierPath()
+        outer.move(to: NSPoint(x: 4.6, y: 14.8))
+        outer.line(to: NSPoint(x: 13.4, y: 14.8))
+        outer.line(to: NSPoint(x: 13.4, y: 3.2))
+        outer.line(to: NSPoint(x: 4.6, y: 3.2))
+        outer.close()
+        strokePath(outer)
+
+        // 内部错位折线：横向穿出外框左右两侧，形成层叠回廊的错位感。
+        let inner = NSBezierPath()
+        inner.move(to: NSPoint(x: 2.0, y: 11.6))
+        inner.line(to: NSPoint(x: 9.0, y: 11.6))
+        inner.line(to: NSPoint(x: 9.0, y: 6.4))
+        inner.line(to: NSPoint(x: 16.0, y: 6.4))
+        strokePath(inner)
 
         image.unlockFocus()
         image.isTemplate = true

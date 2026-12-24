@@ -1429,6 +1429,29 @@ final class WorkbenchEntryTests: XCTestCase {
         XCTAssertFalse(menu.currentWindowItem.isEnabled)
     }
 
+    func testMenuBarIconUsesOffsetCorridorTemplate() throws {
+        let icon = MenuBarController.menuBarIcon()
+        XCTAssertTrue(icon.isTemplate)
+        XCTAssertEqual(icon.size, NSSize(width: 18, height: 18))
+
+        // 放大采样中央折线和两端，避开抗锯齿边缘，不依赖屏幕缩放倍率。
+        // Sample the center stroke and staggered ends away from antialiased edges at any display scale.
+        let data = try XCTUnwrap(MenuBarController.menuBarIcon(canvas: 72).tiffRepresentation)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: data))
+        func opaque(_ x: CGFloat, _ y: CGFloat) throws -> Bool {
+            let pixel = bitmap.colorAt(x: Int(x * CGFloat(bitmap.pixelsWide) / 18),
+                                       y: Int(y * CGFloat(bitmap.pixelsHigh) / 18))
+            return try XCTUnwrap(pixel).alphaComponent > 0.5
+        }
+        XCTAssertTrue(try opaque(9, 9))
+        XCTAssertFalse(try opaque(2, 9))
+        XCTAssertFalse(try opaque(16, 9))
+        XCTAssertTrue(try opaque(2, 6.4))
+        XCTAssertFalse(try opaque(16, 6.4))
+        XCTAssertFalse(try opaque(2, 11.6))
+        XCTAssertTrue(try opaque(16, 11.6))
+    }
+
     /// 隐藏态的失败提示必须在菜单栏可见：面板不在屏上，菜单是唯一出口——
     /// 「点了没反应」的静默失败从这里根治。可见态则清空菜单栏诊断。
     func testHiddenStatusHintSurfacesInTheMenuBar() throws {
