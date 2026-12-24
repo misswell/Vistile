@@ -234,6 +234,7 @@ public struct WorkbenchPendingSelection: Hashable, Sendable {
 /// 结果回来时凭令牌对上，不覆盖其他流程的读回（方案 §11.2）。
 public struct WorkbenchFrameWrite: Hashable, Sendable {
     public internal(set) var zoom: WorkbenchZoom?
+    public internal(set) var displacedFrame: CGRect?
     public let token: TransitionToken
     public let identity: WindowIdentity
 

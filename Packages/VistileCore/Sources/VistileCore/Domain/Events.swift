@@ -84,7 +84,7 @@ public enum SessionEvent: Hashable, Sendable {
     case windowGeometryChangedExternally(WindowIdentity, CGRect, source: GeometryChangeSource)
     /// 中文：手动调整结束后，宿主再次确认主窗口仍遮挡顶栏。
     /// English: The host rechecked that the main window still covers the top rail after a manual adjustment.
-    case mainWindowDisplaced
+    case mainWindowDisplaced(current: CGRect)
     case toggleMainZoom(WindowIdentity, current: CGRect)
     /// AX 写入与读回结果必须回报给状态机，函数返回成功不等于到位（方案 §6 末）。
     case geometryWriteFinished(GeometryWriteResult)

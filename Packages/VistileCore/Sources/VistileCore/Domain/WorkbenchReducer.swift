@@ -84,8 +84,8 @@ public enum WorkbenchReducer {
             guard let zoom = state.mainZoomPlan(for: identity, current: current),
                   let snapshot = state.workbench.snapshot else { return [] }
             return settleMainFrame(&state, snapshot: snapshot, layoutAlreadyApplied: true, zoom: zoom)
-        case .mainWindowDisplaced:
-            return handleMainDisplaced(&state)
+        case let .mainWindowDisplaced(current):
+            return handleMainDisplaced(&state, current: current)
         case let .workbenchSearchFocusChanged(focused):
             return handleSearchFocus(&state, focused: focused)
         case let .geometryWriteFinished(result):
@@ -1333,13 +1333,15 @@ public enum WorkbenchReducer {
 
     /// 宿主确认拖动结束后仍遮挡顶栏，复用分隔线松手时的放置与恢复流程。
     /// Reuse the divider settlement path once the host confirms a persistent top rail overlap.
-    private static func handleMainDisplaced(_ state: inout SessionState) -> [SessionEffect] {
+    private static func handleMainDisplaced(_ state: inout SessionState, current: CGRect) -> [SessionEffect] {
         guard state.mode == .workbench, state.workbench.modeTransition == .idle,
               !state.workbench.mainSwitch.isBusy else { return [] }
         if let blocked = recoveryBlock(&state) { return blocked }
         guard state.workbench.armed == nil, state.workbench.mainFrameWrite == nil,
-              let snapshot = state.workbench.snapshot else { return [] }
-        return settleMainFrame(&state, snapshot: snapshot, layoutAlreadyApplied: true)
+              let snapshot = state.workbench.snapshot,
+              MainPlacementPolicy.needsTopRailCorrection(readBack: current, topRailRect: snapshot.layout.topRailRect)
+        else { return [] }
+        return settleMainFrame(&state, snapshot: snapshot, layoutAlreadyApplied: true, displacedFrame: current)
     }
 
     /// 两条栏尺寸偏好落进状态并重算冻结投影；算不出新布局（没有 snapshot/屏幕已不在）返回 nil。
@@ -1364,15 +1366,19 @@ public enum WorkbenchReducer {
     private static func settleMainFrame(_ state: inout SessionState,
                                         snapshot: WorkbenchLayoutSnapshot,
                                         layoutAlreadyApplied: Bool,
-                                        zoom: WorkbenchZoom? = nil) -> [SessionEffect] {
+                                        zoom: WorkbenchZoom? = nil,
+                                        displacedFrame: CGRect? = nil) -> [SessionEffect] {
         guard let main = state.workbench.placement.main, let record = state.records[main] else {
             return layoutEffects(state)
         }
+        // 手动拖动以松手时的实读为准，按最近边界纠正，不能沿用上次停靠位置。
+        // Clamp the live drag endpoint to the nearest edge, independent of the last docked frame.
+        let beforeFrame = displacedFrame ?? zoom?.before ?? actualFrame(state, main) ?? record.frame
         let decision = MainPlacementPolicy.decide(mainRect: snapshot.layout.mainRect,
-                                                 currentFrame: actualFrame(state, main) ?? record.frame,
+                                                 currentFrame: beforeFrame,
                                                  isMovable: record.isMovable,
                                                  isResizable: record.allowsGeometryControl,
-                                                 docking: state.policy.mainAreaDocking)
+                                                 docking: displacedFrame == nil ? state.policy.mainAreaDocking : .fixed)
         guard let target = zoom?.target ?? decision.targetFrame else {
             // 放不下就只改投影不写窗口，并说清原因（方案 §9.1）。
             if !layoutAlreadyApplied {
@@ -1386,7 +1392,6 @@ public enum WorkbenchReducer {
         if state.workbench.armed?.context.kind == .settleLayout { state.workbench.armed = nil }
         // 别的操作还在落盘：这一次只改投影，不并发第二条写入通道（方案 §10.4）。
         guard state.workbench.armed == nil else { return layoutEffects(state) }
-        let beforeFrame = zoom?.before ?? actualFrame(state, main) ?? record.frame
         let before = WorkbenchOperationSnapshot(context: context,
                                                 writtenOrder: [main],
                                                 before: [main: OperationGeometrySnapshot(identity: main,
@@ -1403,6 +1408,7 @@ public enum WorkbenchReducer {
         }
         staged.mainFrameWrite = WorkbenchFrameWrite(token: token, identity: main)
         staged.mainFrameWrite?.zoom = zoom
+        staged.mainFrameWrite?.displacedFrame = displacedFrame
         staged.phase = state.phase
         staged.keyboardFocus = state.keyboardFocus
         return arm(&state,

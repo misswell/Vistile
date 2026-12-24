@@ -364,7 +364,7 @@ final class WorkbenchSwitchCoordinator {
                 topRailRect: CGRect,
                 sideRailRect: CGRect,
                 context supplied: GeometryOperationContext? = nil,
-                animationMS: Int = 0, zoom: WorkbenchZoom? = nil) {
+                animationMS: Int = 0, zoom: WorkbenchZoom? = nil, displacedFrame: CGRect? = nil) {
         settleCounter += 1
         let context = supplied ?? scheduler.makeContext(token: token, kind: .settleLayout)
         let queuedAt = CACurrentMediaTime()
@@ -407,7 +407,8 @@ final class WorkbenchSwitchCoordinator {
                                                                                        context: context,
                                                                                        permit: permit,
                                                                                        activate: false,
-                                                                                       fallbackTarget: targetFrame, zoom: zoom)
+                                                                                       fallbackTarget: targetFrame, zoom: zoom,
+                                                                                       displacedFrame: displacedFrame)
                                                  if placement.step.isFailure {
                                                      // 布局微调失败不走交换补偿：这里单独把解除过的最小化收回去。
                                                      await self.undoMinimizeRelease(identity: identity,
@@ -605,6 +606,7 @@ final class WorkbenchSwitchCoordinator {
                            permit: GeometryWritePermit,
                            activate: Bool,
                            fallbackTarget: CGRect, zoom: WorkbenchZoom? = nil,
+                           displacedFrame: CGRect? = nil,
                            followsExternalFocus: Bool = false) async -> PlacementResult {
         guard permissions.status.isComplete else {
             return .refused("权限已收回，未写入窗口几何")
@@ -620,7 +622,7 @@ final class WorkbenchSwitchCoordinator {
         // 最小化窗口先解除：拿不到句柄就不谎称"已经展开"（方案 §10.1）。
         var restoredFromMinimized = false
         if record.isMinimized || record.capture == .pausedMinimized {
-            guard !followsExternalFocus, context.kind != .promoteCandidate else {
+            guard displacedFrame == nil, !followsExternalFocus, context.kind != .promoteCandidate else {
                 return .refused("目标已最小化，停止自动跟随")
             }
             guard let element = await catalog.axEntryAfterReview(for: record, budget: Self.interactiveAXBudget,
@@ -716,6 +718,14 @@ final class WorkbenchSwitchCoordinator {
             }
         }
 
+        // 排队期间用户可能再次拖动，旧的顶栏纠正不能覆盖新位置。
+        // A queued correction must not overwrite a subsequent drag.
+        if let displacedFrame,
+           !WindowTransaction.framesClose(before, displacedFrame, tolerance: 2)
+            || !MainPlacementPolicy.needsTopRailCorrection(readBack: before, topRailRect: topRailRect) {
+            return PlacementResult(step: .rejected("窗口位置已改变，取消顶栏纠正"),
+                                   geometry: .cancelled(wroteSize: false, wrotePosition: false, readBack: before))
+        }
         let decision: MainPlacementDecision
         if let zoom {
             guard resizable, zoom.area == mainRect, zoom.target == fallbackTarget,
@@ -729,7 +739,7 @@ final class WorkbenchSwitchCoordinator {
                                                   currentFrame: before,
                                                   isMovable: movable,
                                                   isResizable: resizable,
-                                                  docking: followsExternalFocus ? .fixed : mainAreaDocking)
+                                                  docking: (displacedFrame != nil || followsExternalFocus) ? .fixed : mainAreaDocking)
         }
         guard let planned = decision.targetFrame else {
             // 放不下：不宣布进入主区，A 与两栏保持不动（方案 §9.1）。

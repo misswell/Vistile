@@ -611,6 +611,38 @@ final class WorkbenchDividerTests: XCTestCase {
                       "新的拖动第一次移动立即可写")
     }
 
+    func testTopRailCorrectionOnlyMovesDownAndIgnoresSupersededDrag() async throws {
+        let rig = try await makeRig()
+        let identity = HostFixtures.identity(0)
+        let element = try XCTUnwrap(rig.catalogSource.element(for: identity))
+        let layout = HostWorkbench.fixture(count: 1).layout
+        let dragged = CGRect(x: layout.mainRect.minX + 41, y: layout.topRailRect.maxY - 17,
+                             width: 360, height: 220)
+        var expected = dragged
+        expected.origin.y = layout.mainRect.minY
+        try await rig.prime(transactionFor: identity, original: FakeCatalogSource.frame(for: 0))
+        rig.coordinator.mainAreaDocking = .fill
+        rig.writer.setInitialFrame(dragged, for: element)
+        func correct(_ token: TransitionToken) {
+            rig.coordinator.settle(identity, targetFrame: expected, displayID: HostFixtures.display.id,
+                                   token: token, mainRect: layout.mainRect, topRailRect: layout.topRailRect,
+                                   sideRailRect: layout.sideRailRect, displacedFrame: dragged)
+        }
+        correct(TransitionToken(generation: 1))
+        await pendingUntil { self.geometryResults(rig.events).count == 1 }
+        XCTAssertEqual(rig.writer.recordedActions, ["移"])
+        XCTAssertEqual(rig.writer.writtenFrames, [expected])
+
+        let newer = expected.offsetBy(dx: 30, dy: 40)
+        rig.writer.setInitialFrame(newer, for: element)
+        correct(TransitionToken(generation: 2))
+        await pendingUntil { self.geometryResults(rig.events).count == 2 }
+        XCTAssertEqual(rig.writer.totalWrites, 1)
+        let final = await rig.writer.currentFrame(of: element)
+        XCTAssertEqual(final, newer)
+        rig.coordinator.cancel()
+    }
+
     // MARK: - H08/A07 设备级事实：串行执行，最终尺寸不被旧写入覆盖
 
     /// A07 前半（方案 §18 A07）：连续分隔线调整时，未执行的排队只留最新那一项，

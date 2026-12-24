@@ -1489,8 +1489,10 @@ final class AppCoordinator {
                 log("workbench", "布局投影缺失，布局微调未发起")
                 break
             }
-            let pending = state.workbench.mainFrameWrite
-            let zoom = pending?.token == context.transitionToken ? pending?.zoom : nil
+            let pending = state.workbench.mainFrameWrite.flatMap { $0.token == context.transitionToken ? $0 : nil }
+            let zoom = pending?.zoom
+            let displacedFrame = pending?.displacedFrame
+            let useLayoutBounds = zoom != nil || displacedFrame != nil
             if railSizeBeforeDrag != nil, zoom == nil {
                 railMeasurement = (context.transitionToken, CACurrentMediaTime())
             }
@@ -1503,11 +1505,11 @@ final class AppCoordinator {
                                      targetFrame: targetFrame,
                                      displayID: rects.displayID,
                                      token: context.transitionToken,
-                                     mainRect: zoom?.area ?? targetFrame,
-                                     topRailRect: zoom == nil ? .null : rects.topRailRect,
-                                     sideRailRect: zoom == nil ? .null : rects.sideRailRect,
+                                     mainRect: zoom?.area ?? (useLayoutBounds ? rects.mainRect : targetFrame),
+                                     topRailRect: useLayoutBounds ? rects.topRailRect : .null,
+                                     sideRailRect: useLayoutBounds ? rects.sideRailRect : .null,
                                      context: context,
-                                     animationMS: animationMS, zoom: zoom)
+                                     animationMS: animationMS, zoom: zoom, displacedFrame: displacedFrame)
 
         case let .setKeyboardFocus(focus):
             if focus == .overview, directWorkbenchTarget != nil { break }
@@ -2658,7 +2660,7 @@ final class AppCoordinator {
                   let layout = self.state.workbench.snapshot?.layout,
                   MainPlacementPolicy.needsTopRailCorrection(readBack: frame, topRailRect: layout.topRailRect)
             else { return }
-            self.dispatch(.mainWindowDisplaced)
+            self.dispatch(.mainWindowDisplaced(current: frame))
         }
     }
 

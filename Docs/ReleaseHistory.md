@@ -1,5 +1,12 @@
 # Vistile
 
+## 0.1.66 (81) — 2026-12-24
+
+- 主窗口拖动后遮挡顶栏时，用松手后的实际位置计算最短修正，避免跳回旧停靠位置。三种停靠模式都只在横向越界时调整横坐标，尺寸能放下时只写位置。排队期间发生新拖动时取消过期修正。
+  Use the actual drag endpoint to clear the top rail with the smallest movement. In every docking mode, adjust the horizontal position only for overflow and preserve any size that fits. Discard queued corrections superseded by another drag.
+- 回归入口为 `WorkbenchTests` 的主窗口拖动用例及 `WorkbenchDividerTests.testTopRailCorrectionOnlyMovesDownAndIgnoresSupersededDrag`。实机仍需在双屏上将小窗口拖到顶栏不同位置，确认就近下移、连续拖动和退出恢复。
+  Run the displaced-window cases in WorkbenchTests and the host test above. Live verification still needs a small window dragged over different parts of the top rail on two displays, repeated drags and restoration on exit.
+
 ## 0.1.65 (80) — 2026-12-24
 
 - 仅将应用和测试工具的版本升至 0.1.65（80），功能与 0.1.64 一致。沿用下方跨屏切换回归用例，仍需在另一台 Mac 上验证更新检测和双屏切换。

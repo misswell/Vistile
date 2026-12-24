@@ -3275,39 +3275,139 @@ final class WorkbenchTests: XCTestCase {
         XCTAssertTrue(needsCorrection(x: 0, y: 30))
     }
 
-    /// 用户拖出主区后的带回：走与分隔线松手同一条 settle 流（先落盘再写、一次结算）。
+    /// 拖动归位以松手实读为准：横坐标不变，只最短下移至主区顶边，并保持实时尺寸，停靠模式不影响结果。
+    /// Drag recovery uses the live release frame: keep X, move down minimally to the main area, and preserve the live size across docking modes.
     func testDisplacedMainRedocksThroughSettlePath() throws {
-        var (state, list) = openState(count: 4)
-        enterWorkbench(&state, target: list[0].identity)
-        let main = try XCTUnwrap(state.workbench.placement.main)
+        for docking in MainAreaDocking.allCases {
+            let policy = SessionPolicy(mainAreaDocking: docking)
+            var (state, list) = openState(count: 4, policy: policy)
+            enterWorkbench(&state, target: list[0].identity)
+            let main = try XCTUnwrap(state.workbench.placement.main)
+            let snapshot = try XCTUnwrap(state.workbench.snapshot)
+            let mainRect = snapshot.layout.mainRect
+            let topRail = snapshot.layout.topRailRect
+            let liveSize = CGSize(width: min(720, mainRect.width - 160),
+                                  height: min(460, mainRect.height - 120))
+            let liveFrame = CGRect(x: mainRect.minX + 80,
+                                   y: topRail.midY,
+                                   width: liveSize.width,
+                                   height: liveSize.height)
+            XCTAssertTrue(MainPlacementPolicy.needsTopRailCorrection(readBack: liveFrame, topRailRect: topRail),
+                          "\(docking): 前提是松手位置遮住顶栏")
+            XCTAssertLessThan(liveFrame.minY, mainRect.minY, "\(docking): 松手位置在主区上方")
+            let historical = try XCTUnwrap(state.transactions[main]?.operationBeforeFrame)
+            XCTAssertNotEqual(historical, liveFrame,
+                              "\(docking): 历史停靠位置必须与真实松手位置不同")
 
-        let displaced = Fixtures.dispatch(&state, .mainWindowDisplaced)
-        XCTAssertTrue(displaced.contains { if case .prepareJournal = $0 { return true }; return false },
-                      "带回必须先过日志闸门")
-        let commit = confirmJournal(&state, displaced)
-        let settles = settlePackets(commit)
-        XCTAssertEqual(settles.count, 1, "松手等价的带回只结算一次")
-        XCTAssertEqual(settles.first?.identity, main)
-        // 目标按"尊重原尺寸"语义：主窗口自身尺寸在主区内的停靠矩形。
-        XCTAssertEqual(settles.first?.target,
-                       FocusGeometry.dockedRect(in: state.workbench.snapshot?.layout.mainRect ?? .zero,
-                                                currentSize: state.records[main]?.frame.size,
-                                                isResizable: state.records[main]?.allowsGeometryControl ?? true))
+            let displaced = Fixtures.dispatch(&state, .mainWindowDisplaced(current: liveFrame))
+            XCTAssertEqual(prepareRequests(displaced).count, 1, "\(docking): 带回必须先过日志闸门")
+            let prepared = try XCTUnwrap(journalWrites(displaced).first)
+            XCTAssertEqual(prepared.operationBeforeFrame, liveFrame,
+                           "\(docking): 事务必须记录真实松手位置，而非过时的历史位置")
+
+            let commit = confirmJournal(&state, displaced)
+            let settles = settlePackets(commit)
+            XCTAssertEqual(settles.count, 1, "\(docking): 松手归位只结算一次")
+            XCTAssertEqual(settles.first?.identity, main)
+            XCTAssertEqual(try XCTUnwrap(settles.first?.target),
+                           CGRect(x: liveFrame.minX, y: mainRect.minY,
+                                  width: liveFrame.width, height: liveFrame.height),
+                           "\(docking): 横坐标不变、只最短下移至 mainRect.minY，并保持实时尺寸")
+            XCTAssertEqual(state.transactions[main]?.operationBeforeFrame, liveFrame,
+                           "\(docking): 落盘后的操作前快照仍是真实松手位置")
+        }
     }
 
-    /// 切换在途时带回请求被忽略：几何写入只有执行器一条通道，不得并发第二条。
+    /// 仅在横向越界时向最近的左右可容纳边界修正，且保持实时尺寸。
+    /// Correct horizontally only to the nearest fitting edge, preserving the live size.
+    func testDisplacedMainCorrectsHorizontallyOnlyToNearestFittingEdge() throws {
+        for docking in MainAreaDocking.allCases {
+            let policy = SessionPolicy(mainAreaDocking: docking)
+            var (state, list) = openState(count: 4, policy: policy)
+            enterWorkbench(&state, target: list[0].identity)
+            let snapshot = try XCTUnwrap(state.workbench.snapshot)
+            let mainRect = snapshot.layout.mainRect
+            let topRail = snapshot.layout.topRailRect
+            let liveSize = CGSize(width: min(640, mainRect.width - 160),
+                                  height: min(400, mainRect.height - 120))
+            let cases: [(name: String, frame: CGRect, expectedX: CGFloat)] = [
+                ("左越界", CGRect(x: mainRect.minX - 90, y: topRail.midY,
+                                 width: liveSize.width, height: liveSize.height), mainRect.minX),
+                ("右越界", CGRect(x: mainRect.maxX - liveSize.width + 90, y: topRail.midY,
+                                 width: liveSize.width, height: liveSize.height),
+                 mainRect.maxX - liveSize.width)
+            ]
+            for item in cases {
+                XCTAssertTrue(MainPlacementPolicy.needsTopRailCorrection(readBack: item.frame, topRailRect: topRail),
+                              "\(docking)/\(item.name): 前提是松手位置遮住顶栏")
+                var scenario = state
+                let displaced = Fixtures.dispatch(&scenario, .mainWindowDisplaced(current: item.frame))
+                XCTAssertEqual(prepareRequests(displaced).count, 1, "\(docking)/\(item.name): 必须先过日志闸门")
+                let prepared = try XCTUnwrap(journalWrites(displaced).first)
+                XCTAssertEqual(prepared.operationBeforeFrame, item.frame,
+                               "\(docking)/\(item.name): 事务必须记录真实松手位置")
+                let commit = confirmJournal(&scenario, displaced)
+                let settle = try XCTUnwrap(settlePackets(commit).first)
+                XCTAssertEqual(settle.target,
+                               CGRect(x: item.expectedX, y: mainRect.minY,
+                                      width: liveSize.width, height: liveSize.height),
+                               "\(docking)/\(item.name): 只向最近的可容纳边界修正并保持实时尺寸")
+            }
+        }
+    }
+
+    /// 未遮挡顶栏时不得落日志、改布局或写入几何，即使窗口在横向越界。
+    /// When the top rail is not covered, do not journal, relayout, or write geometry even if the window is horizontally outside.
+    func testDisplacedMainDoesNotWriteWithoutTopRailOverlap() throws {
+        var (state, list) = openState(count: 4)
+        enterWorkbench(&state, target: list[0].identity)
+        let snapshot = try XCTUnwrap(state.workbench.snapshot)
+        let mainRect = snapshot.layout.mainRect
+        let topRail = snapshot.layout.topRailRect
+        let unblocked = CGRect(x: mainRect.maxX + 60, y: mainRect.minY + 40, width: 480, height: 320)
+        XCTAssertFalse(MainPlacementPolicy.needsTopRailCorrection(readBack: unblocked, topRailRect: topRail),
+                       "前提：窗口没有遮住顶栏")
+        let transactionsBefore = state.transactions
+
+        let displaced = Fixtures.dispatch(&state, .mainWindowDisplaced(current: unblocked))
+        XCTAssertTrue(displaced.isEmpty, "未遮挡顶栏不得产生日志、布局或几何写入")
+        XCTAssertTrue(prepareRequests(displaced).isEmpty)
+        XCTAssertTrue(settlePackets(displaced).isEmpty)
+        XCTAssertEqual(state.transactions, transactionsBefore)
+    }
+
+    /// 切换在途时拖动归位被忽略：不得落日志、改状态或并发第二条几何写入。
+    /// While a switch is busy, drag recovery must not journal, mutate state, or add a concurrent geometry write.
     func testDisplacedMainIsIgnoredWhileSwitchIsBusy() throws {
         var (state, list) = openState(count: 4)
         enterWorkbench(&state, target: list[0].identity)
+        let snapshot = try XCTUnwrap(state.workbench.snapshot)
+        let mainRect = snapshot.layout.mainRect
+        let topRail = snapshot.layout.topRailRect
+        let liveFrame = CGRect(x: mainRect.minX + 80, y: topRail.midY,
+                               width: min(640, mainRect.width - 160),
+                               height: min(420, mainRect.height - 120))
+        XCTAssertTrue(MainPlacementPolicy.needsTopRailCorrection(readBack: liveFrame, topRailRect: topRail),
+                      "前提：松手位置确实遮住顶栏")
         // 制造"切换在途"：选中另一张轨道卡，走完日志闸门后 mainSwitch 即为忙。
+        // Create an in-flight switch by selecting another rail card and confirming the journal gate.
         let slot = try XCTUnwrap(state.workbench.slot(of: list[1].identity))
         let selected = Fixtures.dispatch(&state, .railCardSelected(slot: slot, identity: list[1].identity))
         let released = confirmJournal(&state, selected)
         let switching = released.contains { if case .beginMainSwitch = $0 { return true }; return false }
         XCTAssertTrue(switching, "前提：切换已发起（否则用例无效）")
+        XCTAssertTrue(state.workbench.mainSwitch.isBusy)
 
-        let displaced = Fixtures.dispatch(&state, .mainWindowDisplaced)
-        XCTAssertTrue(settlePackets(displaced).isEmpty, "切换在途不得叠一条主窗口写入")
+        let transactionsBefore = state.transactions
+        let armedBefore = state.workbench.armed
+        let writeBefore = state.workbench.mainFrameWrite
+        let displaced = Fixtures.dispatch(&state, .mainWindowDisplaced(current: liveFrame))
+        XCTAssertTrue(displaced.isEmpty, "切换在途不得落日志、改状态或叠一条主窗口写入")
+        XCTAssertTrue(prepareRequests(displaced).isEmpty)
+        XCTAssertTrue(settlePackets(displaced).isEmpty)
+        XCTAssertEqual(state.transactions, transactionsBefore)
+        XCTAssertEqual(state.workbench.armed, armedBefore)
+        XCTAssertEqual(state.workbench.mainFrameWrite, writeBefore)
     }
 }
 
