@@ -442,6 +442,28 @@ final class WorkbenchFocusTests: XCTestCase {
         }
     }
 
+    func testManualCrossDisplaySwitchThenOwnFocusAckKeepsWorkbenchAndMain() throws {
+        var (state, records) = try entered()
+        let target = records[1].identity
+        state.records[target]?.displayID = 2
+        XCTAssertEqual(state.workbench.snapshot?.displayID, 1)
+
+        let plan = try select(&state, target)
+        XCTAssertFalse(plan.intent.followsExternalFocus)
+        commit(&state, plan)
+        XCTAssertEqual(state.workbench.placement.main, target)
+
+        let effects = Fixtures.dispatch(&state, .externalWindowFocused(target))
+        XCTAssertEqual(state.mode, .workbench)
+        XCTAssertEqual(state.phase, .focused(target: target))
+        XCTAssertEqual(state.keyboardFocus, .targetApplication)
+        XCTAssertEqual(state.workbench.placement.main, target)
+        XCTAssertNil(state.recoveryDestination)
+        XCTAssertNil(state.workbench.recoveryRequired)
+        XCTAssertFalse(effects.contains(.hideWorkbench))
+        XCTAssertFalse(effects.contains { if case .restoreAll = $0 { return true }; return false })
+    }
+
     func testDifferentDisplayOrHardRestrictionSafelyExitsWithActionableHint() throws {
         for restriction in 0..<4 {
             var (state, records) = try entered()

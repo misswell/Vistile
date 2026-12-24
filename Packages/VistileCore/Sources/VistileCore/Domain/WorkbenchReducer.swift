@@ -191,8 +191,17 @@ public enum WorkbenchReducer {
         }
         let displayID = state.workbench.activeDisplayID ?? state.workbench.snapshot?.displayID
             ?? state.workbench.armed?.staged.snapshot?.displayID
-        guard record.displayID == displayID else {
-            return "外部窗口位于其他显示器；请在该屏重新打开工作台，或先将窗口移回当前屏幕。"
+        // 中文：跨屏切换提交后，主窗口的焦点确认可能先于目录刷新。仅在事务读回已落入主区时容忍旧屏号。
+        // English: Focus can precede catalog refresh after a cross-display switch. Trust only the committed main's readback.
+        if record.displayID != displayID {
+            guard state.phase == .focused(target: identity), state.workbench.placement.main == identity,
+                  let transaction = state.transactions[identity],
+                  transaction.operationBeforeDisplayID == record.displayID,
+                  transaction.provisionalDisplayID == displayID,
+                  let readBack = transaction.lastProvisionalFrame,
+                  isMainAreaTrustworthy(state, readBack: readBack) else {
+                return "外部窗口位于其他显示器；请在该屏重新打开工作台，或先将窗口移回当前屏幕。"
+            }
         }
         guard !record.isMinimized else {
             return "外部窗口已最小化；请先通过系统恢复窗口，再重新打开工作台。"

@@ -1,5 +1,12 @@
 # Vistile
 
+## 0.1.64 (79) — 2026-12-24
+
+- 点击卡片把另一块显示器上的窗口移入主区后，焦点通知可能早于窗口目录刷新。若焦点指向已提交的主窗口，且事务读回确认窗口已在主区，工作台应保持打开。切换到其他屏幕的外部窗口仍按原规则处理。
+  After a cross-display card selection, focus can arrive before the window catalog refreshes. Keep Workbench open when the committed main receives focus and its recorded frame confirms placement. Preserve the existing restrictions for other windows.
+- 回归测试见 `WorkbenchFocusTests.testManualCrossDisplaySwitchThenOwnFocusAckKeepsWorkbenchAndMain` 和 `testDifferentDisplayOrHardRestrictionSafelyExitsWithActionableHint`。新增用例在修复前复现退出，修复后核心包 323 项通过。仍需双屏实测连续切换及退出后窗口原位恢复。
+  The new test reproduced the exit before the fix. All 323 core tests passed after the fix. Repeated switches across two physical displays and window restoration on exit still need live verification.
+
 ## 0.1.63 (78) — 2026-12-23
 
 - 版本号升至 `0.1.63`（构建 `78`），使已安装 `0.1.62 (76/77)` 的客户端能通过 `CFBundleShortVersionString` 比较检测到更新。功能代码与 `0.1.62 (77)` 一致。
