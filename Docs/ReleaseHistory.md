@@ -1,5 +1,10 @@
 # Vistile
 
+## 0.1.65 (80) — 2026-12-24
+
+- 仅将应用和测试工具的版本升至 0.1.65（80），功能与 0.1.64 一致。沿用下方跨屏切换回归用例，仍需在另一台 Mac 上验证更新检测和双屏切换。
+  Bump the app and test harness to 0.1.65 (80) without changing the functionality of 0.1.64. Retain the cross-display regression tests below. Update detection and dual-display switching still need verification on a second Mac.
+
 ## 0.1.64 (79) — 2026-12-24
 
 - 点击卡片把另一块显示器上的窗口移入主区后，焦点通知可能早于窗口目录刷新。若焦点指向已提交的主窗口，且事务读回确认窗口已在主区，工作台应保持打开。切换到其他屏幕的外部窗口仍按原规则处理。
