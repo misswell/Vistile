@@ -124,6 +124,13 @@ final class T01ActionRoutingTests: XCTestCase {
         XCTAssertEqual(recorder.actions.count, 1, "一次拖动只提交一次交换")
     }
 
+    func testDragDestinationIsDeterminedByReleasePoint() {
+        send(.leftMouseDown, to: center(of: 0))
+        send(.leftMouseDragged, to: center(of: 2))
+        send(.leftMouseUp, to: center(of: 1))
+        XCTAssertEqual(recorder.actions, [.cardDragged(from: SlotID(index: 0), to: SlotID(index: 1))])
+    }
+
     /// 位移没超过阈值仍算点击；超过阈值后回到原格子既不算点击也不算交换。
     func testTinyMovementIsStillAClickAndLongDragBackIsNot() {
         let point = center(of: 0)
@@ -139,11 +146,36 @@ final class T01ActionRoutingTests: XCTestCase {
         XCTAssertEqual(recorder.actions.count, 0, "拖回原格子既不交换也不展开")
     }
 
+    func testClickRequiresReleaseOnThePressedCard() {
+        send(.leftMouseDown, to: center(of: 0))
+        send(.leftMouseUp, to: center(of: 1))
+        XCTAssertTrue(recorder.actions.isEmpty, "未发生拖动时，松在其他卡片上不能打开按下的窗口")
+
+        guard let background = view.unoccupiedViewPoint() else { return XCTFail("找不到背景点") }
+        send(.leftMouseDown, to: center(of: 0))
+        send(.leftMouseUp, to: background)
+        XCTAssertTrue(recorder.actions.isEmpty, "松在背景上不能打开按下的窗口")
+
+        send(.leftMouseDown, to: background)
+        send(.leftMouseUp, to: center(of: 0))
+        XCTAssertTrue(recorder.actions.isEmpty, "背景按下、卡片松开不能触发背景点击")
+    }
+
     func testGestureIsCancelledWhenSessionCloses() {
         send(.leftMouseDown, to: center(of: 0))
         view.cancelMouseGesture()
         send(.leftMouseUp, to: center(of: 0))
         XCTAssertTrue(recorder.actions.isEmpty, "隐藏/布局变化后残留手势不能在下一次抬起时展开窗口")
+    }
+
+    func testSearchChangeCancelsPendingMouseGesture() {
+        let point = center(of: 0)
+        send(.leftMouseDown, to: point)
+        view.insertText("窗口 0")
+        sync(query: "窗口 0")
+        recorder.reset()
+        send(.leftMouseUp, to: point)
+        XCTAssertTrue(recorder.actions.isEmpty, "筛选变化后即使原窗口仍在原格，也不能继续旧手势")
     }
 
     /// 交互路径的收起必须走 alpha（orderOut 单次 460–496ms，会挤掉 displayLink 帧）：
@@ -226,6 +258,72 @@ final class T01ActionRoutingTests: XCTestCase {
         XCTAssertEqual(recorder.count { if case .cardClicked(let id) = $0 { return id == HostFixtures.identity(1) } else { return false } }, 1)
     }
 
+    func testReturnOpensOnlyVisibleFilteredCardWithoutManualSelection() {
+        sync(query: "窗口 2")
+        recorder.reset()
+        view.keyDown(with: HostEvents.key(kVK_Return))
+        view.keyDown(with: HostEvents.key(kVK_ANSI_KeypadEnter))
+        XCTAssertEqual(recorder.count { if case .cardClicked(let id) = $0 { return id == HostFixtures.identity(2) } else { return false } }, 2)
+        XCTAssertEqual(recorder.actions.count, 2)
+    }
+
+    func testVisibleManualSelectionSurvivesFiltering() {
+        view.keyDown(with: HostEvents.key(kVK_RightArrow))
+        sync(query: "窗口")
+        recorder.reset()
+        view.keyDown(with: HostEvents.key(kVK_Return))
+        XCTAssertEqual(recorder.actions, [.cardClicked(HostFixtures.identity(1))])
+    }
+
+    func testReturnWaitsForFilterSyncAndDoesNotReuseHiddenSelection() {
+        view.keyDown(with: HostEvents.key(kVK_RightArrow))
+        view.insertText("窗口 2")
+        recorder.reset()
+        view.keyDown(with: HostEvents.key(kVK_Return))
+        XCTAssertTrue(recorder.actions.isEmpty, "新查询尚未同步时不能打开旧的选中项")
+
+        sync(query: "窗口 2")
+        view.keyDown(with: HostEvents.key(kVK_Return))
+        XCTAssertEqual(recorder.actions, [.cardClicked(HostFixtures.identity(2))])
+    }
+
+    func testRapidFilterChangesAndCancellationNeverOpenStaleCards() {
+        view.keyDown(with: HostEvents.key(kVK_RightArrow))
+        view.insertText("窗口 2")
+        view.deleteBackward(nil)
+        recorder.reset()
+        view.keyDown(with: HostEvents.key(kVK_Return))
+        XCTAssertTrue(recorder.actions.isEmpty, "连续输入期间不能使用旧结果")
+
+        sync(query: "窗口 ")
+        view.keyDown(with: HostEvents.key(kVK_Return))
+        XCTAssertTrue(recorder.actions.isEmpty, "曾被隐藏的选中项不能在结果变多后复活")
+
+        sync(query: "窗口 2")
+        view.keyDown(with: HostEvents.key(kVK_Escape))
+        recorder.reset()
+        view.keyDown(with: HostEvents.key(kVK_Return))
+        XCTAssertTrue(recorder.actions.isEmpty, "清除筛选但画面尚未同步时不能打开旧的唯一结果")
+        sync(query: "")
+        view.keyDown(with: HostEvents.key(kVK_Return))
+        XCTAssertTrue(recorder.actions.isEmpty, "清除筛选后不能自动打开原结果")
+    }
+
+    func testNoResultsAndClearedSelectionCannotOpenWindow() {
+        view.keyDown(with: HostEvents.key(kVK_RightArrow))
+        view.setSelected(nil)
+        recorder.reset()
+        view.keyDown(with: HostEvents.key(kVK_Return))
+        XCTAssertTrue(recorder.actions.isEmpty, "外层必须能清除上一次手动选择")
+
+        view.keyDown(with: HostEvents.key(kVK_RightArrow))
+        view.insertText("没有匹配的窗口")
+        sync(query: "没有匹配的窗口")
+        recorder.reset()
+        view.keyDown(with: HostEvents.key(kVK_Return))
+        XCTAssertTrue(recorder.actions.isEmpty, "零结果时不能打开隐藏的选中项")
+    }
+
     /// 输入法路径：文本经 insertText 提交，删除经 deleteBackward；普通按键不能被当成 Esc/整理。
     func testImeTextAndDeletionDriveSearch() {
         view.insertText(NSAttributedString(string: "中文"))
@@ -237,8 +335,9 @@ final class T01ActionRoutingTests: XCTestCase {
 
         recorder.reset()
         view.keyDown(with: HostEvents.key(kVK_ANSI_A, characters: "a"))
-        XCTAssertTrue(recorder.actions.allSatisfy { if case .search = $0 { return true } else { return false } },
-                      "普通按键只能进筛选词，不能被当成 Esc/整理")
+        XCTAssertEqual(recorder.actions, [.search("中文候a")], "普通按键必须实际提交筛选词")
+        view.keyDown(with: HostEvents.key(kVK_Delete, characters: "\u{7f}"))
+        XCTAssertEqual(recorder.lastSearch, "中文候")
     }
 
     /// 领域状态是筛选词的唯一来源：同步进来时不得回发 search 事件（否则与 reducer 成环）。

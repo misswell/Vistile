@@ -201,6 +201,52 @@ struct GridFreezeTests {
         #expect(secondarySlots.min() ?? 0 >= (primarySlots.count))
     }
 
+    @Test("移屏后仍以冻结格子作为动画起点，整理后才换屏")
+    func movedWindowKeepsItsFrozenCellUntilOrganized() {
+        var list = Fixtures.records(2) + extraRecords(1, startingAt: 1, displayID: 2)
+        var (state, _) = open(dualDisplays(), list)
+        let moved = list[0].identity
+        let before = state.cellRect(for: moved)
+        list[0].displayID = 2
+        refresh(&state, list)
+        #expect(before != nil)
+        #expect(state.displayID(of: moved) == 2)
+        #expect(state.gridCell(for: moved)?.displayID == 1)
+        #expect(state.cellRect(for: moved) == before)
+        assertThreeWayConsistency(state)
+        _ = Fixtures.dispatch(&state, .organizeRequested)
+        #expect(state.gridCell(for: moved)?.displayID == 2)
+        #expect(state.cellRect(for: moved) != before)
+        assertThreeWayConsistency(state)
+    }
+
+    @Test("同一批目录里的新窗口可补上刚关闭的位置，不改其他格子")
+    func replacementReusesVacancyInSameCatalogUpdate() {
+        let list = Fixtures.records(4)
+        var (state, _) = open(Fixtures.displays, list)
+        let previous = cellRects(state)
+        let replacement = extraRecords(1, startingAt: 1)[0]
+        refresh(&state, Array(list.dropFirst()) + [replacement])
+        #expect(state.cellRect(for: replacement.identity) == previous[list[0].identity])
+        #expect(state.slots.pending.isEmpty)
+        for record in list.dropFirst() {
+            #expect(state.cellRect(for: record.identity) == previous[record.identity])
+        }
+        assertThreeWayConsistency(state)
+    }
+
+    @Test("跨面板的过期拖动不会只交换登记表而破坏网格")
+    func crossPanelDragKeepsBothGridsConsistent() throws {
+        let list = Fixtures.records(1) + extraRecords(1, startingAt: 1, displayID: 2)
+        var (state, _) = open(dualDisplays(), list)
+        let from = try #require(state.records[list[0].identity]?.slot)
+        let to = try #require(state.records[list[1].identity]?.slot)
+        let original = state.slots
+        _ = Fixtures.dispatch(&state, .cardDragged(from: from, to: to))
+        #expect(state.slots == original)
+        assertThreeWayConsistency(state)
+    }
+
     // MARK: - T16：目标关闭后空格保留
 
     @Test("最前面与中间关闭都保留空格，后面的窗口不前移")

@@ -20,12 +20,22 @@ final class OverviewContentView: NSView {
     }
 
     var onAction: ((Action) -> Void)?
+    var synchronizePendingSearch: (() -> Void)?
+    var resolveUniqueSearchResult: ((String) -> WindowIdentity?)?
     var searchQuery: String = ""
 
     /// 领域状态是筛选词的唯一事实来源：同步时不回发 search 事件，否则与 reducer 成环。
     func setSearchQuery(_ text: String) {
         guard text != searchQuery else { return }
         searchQuery = text
+        cancelMouseGesture()
+        if let slot = selectedSlot {
+            guard let identity = slotGeometryBySlot[slot]?.identity,
+                  let record = lastRecords[identity], matchesSearch(record) else {
+                setSelected(nil)
+                return
+            }
+        }
     }
 
     /// 画面图层。设备必须来自启动时创建并共享的 MetalContext（R02）：
@@ -40,9 +50,12 @@ final class OverviewContentView: NSView {
         let imageRect: CGRect
     }
     private var slotRects: [SlotGeometry] = []
+    var visibleCardCount: Int { slotRects.count }
     /// 同步与输入共用同一份索引，避免每个格子都重新扫描窗口/几何数组。
     private var slotGeometryBySlot: [SlotID: SlotGeometry] = [:]
     private var slotGeometryByIdentity: [WindowIdentity: SlotGeometry] = [:]
+    /// 画面可能比输入词晚一帧同步，不能用旧画面上的选择处理新查询。
+    private var geometrySearchQuery: String?
     private(set) var lastRecords: [WindowIdentity: WindowRecord] = [:]
     private var selectedSlot: SlotID?
     private var hoveredSlot: SlotID?
@@ -50,6 +63,7 @@ final class OverviewContentView: NSView {
     private var showsTitles = true
     private var style: OverviewStyle = .standard
     private var hasConfiguration = false
+    private var needsFreshDraw = false
     private struct ToolbarState: Equatable {
         let total: Int
         let shown: Int
@@ -166,6 +180,7 @@ final class OverviewContentView: NSView {
         guard !hasConfiguration || self.style != style || self.showsTitles != showsTitles
                 || accentColor != accent || originInCG != cgOrigin || backingScaleFactor != scale else { return }
         hasConfiguration = true
+        if backingScaleFactor != scale { needsFreshDraw = true }
         self.style = style
         self.showsTitles = showsTitles
         accentColor = accent
@@ -216,6 +231,7 @@ final class OverviewContentView: NSView {
                 renderer: OverviewRenderer,
                 mailboxes: (WindowIdentity) -> FrameMailbox<MetalFrame>?) {
         let oldGeometry = slotRects
+        let oldSelection = selectedSlot.flatMap { slotGeometryBySlot[$0] }
         lastRecords = records
 
         // 每个窗口只做一次筛选并建立 slot 索引；原实现会对每个格子扫描全部窗口。
@@ -240,7 +256,14 @@ final class OverviewContentView: NSView {
             if slotGeometryBySlot[entry.slot] == nil { slotGeometryBySlot[entry.slot] = entry }
             if slotGeometryByIdentity[entry.identity] == nil { slotGeometryByIdentity[entry.identity] = entry }
         }
-        selectedSlot = selectedSlot.flatMap { layout.card(at: $0) != nil ? $0 : nil }
+        if let oldSelection,
+           slotGeometryBySlot[oldSelection.slot]?.identity == oldSelection.identity {
+            selectedSlot = oldSelection.slot
+        } else {
+            selectedSlot = nil
+        }
+        geometrySearchQuery = searchQuery
+        invalidateChangedGestureCells()
 
         // 同步装饰层，避免每帧重画文字；slot 查询与几何构建共用上面的索引。
         let host = chromeHost
@@ -309,6 +332,26 @@ final class OverviewContentView: NSView {
 
     // MARK: - 绘制
 
+    /// 会话结束后不复用上一轮的命中或画面。仅切到工作台时仍保留缓存。
+    /// Drop the previous session's input targets and image, while keeping workbench handoffs cheap.
+    func endSession() {
+        cancelMouseGesture()
+        selectedSlot = nil
+        hoveredSlot = nil
+        searchQuery = ""
+        geometrySearchQuery = nil
+        lastRecords.removeAll()
+        slotRects.removeAll()
+        slotGeometryByIdentity.removeAll()
+        slotGeometryBySlot.removeAll()
+        for chrome in chromeLayers.values { chrome.container.removeFromSuperlayer() }
+        chromeLayers.removeAll()
+        toolbarState = nil
+        for label in [titleLabel, queryLabel, hintLabel] { label.string = nil }
+        metalLayer.isHidden = true
+        needsFreshDraw = true
+    }
+
     func redraw(using renderer: OverviewRenderer,
                mailboxes: (WindowIdentity) -> FrameMailbox<MetalFrame>?,
                force: Bool = false) {
@@ -317,7 +360,7 @@ final class OverviewContentView: NSView {
             return (entry.identity, mailbox)
         }
         let changed = renderer.absorbFrames(from: sources)
-        guard changed || force else { return }
+        guard changed || force || needsFreshDraw else { return }
 
         syncLayerGeometry(renderer: renderer)
 
@@ -333,11 +376,13 @@ final class OverviewContentView: NSView {
                                   opacity: 1,
                                   frame: nil))
         }
-        renderer.draw(layer: metalLayer,
-                      cards: cards,
-                      placeholders: placeholders,
-                      viewBounds: bounds,
-                      scale: backingScaleFactor)
+        let submitted = renderer.draw(layer: metalLayer,
+                                      cards: cards,
+                                      placeholders: placeholders,
+                                      viewBounds: bounds,
+                                      scale: backingScaleFactor)
+        needsFreshDraw = submitted == nil
+        if submitted != nil { metalLayer.isHidden = false }
     }
 
     /// 尺寸、倍率与 drawableSize 必须一起改：只动 drawableSize 会让画面按旧 scale 解释，
@@ -382,9 +427,9 @@ final class OverviewContentView: NSView {
     private struct PendingGesture {
         let start: CGPoint
         /// nil 表示按在背景上。
-        let slot: SlotID?
-        let identity: WindowIdentity?
-        let cellRect: CGRect?
+        let source: SlotGeometry?
+        /// 手势开始时可见的目标；中途变化的目标不能在恢复后重新参与交换。
+        var eligibleTargets: [SlotID: SlotGeometry]
     }
 
     private enum DragDirection { case left, right, up, down }
@@ -400,18 +445,45 @@ final class OverviewContentView: NSView {
         didDrag = false
     }
 
+    private func gestureCellIsCurrent(_ cell: SlotGeometry, at point: CGPoint? = nil) -> Bool {
+        guard let current = slotGeometryBySlot[cell.slot],
+              current.identity == cell.identity, current.cellRect == cell.cellRect else { return false }
+        guard let point else { return true }
+        guard let hit = slot(at: point) else { return false }
+        return current.cellRect.contains(point) && hit.slot == cell.slot && hit.identity == cell.identity
+    }
+
+    private func invalidateChangedGestureCells() {
+        guard var pending = gesture else { return }
+        if let source = pending.source {
+            guard gestureCellIsCurrent(source, at: pending.start) else {
+                cancelMouseGesture()
+                return
+            }
+        } else if slot(at: pending.start) != nil {
+            cancelMouseGesture()
+            return
+        }
+        pending.eligibleTargets = pending.eligibleTargets.filter { gestureCellIsCurrent($0.value) }
+        gesture = pending
+    }
+
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        didDrag = false
+        cancelMouseGesture()
+        guard geometrySearchQuery == searchQuery, bounds.contains(point) else { return }
         let hit = slot(at: point)
         gesture = PendingGesture(start: point,
-                                 slot: hit?.slot,
-                                 identity: hit?.identity,
-                                 cellRect: hit.flatMap { slotGeometryBySlot[$0.slot]?.cellRect })
+                                 source: hit.flatMap { slotGeometryBySlot[$0.slot] },
+                                 eligibleTargets: slotGeometryBySlot)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let start = gesture, start.slot != nil else { return }
+        guard let start = gesture, let source = start.source else { return }
+        guard geometrySearchQuery == searchQuery, gestureCellIsCurrent(source, at: start.start) else {
+            cancelMouseGesture()
+            return
+        }
         let point = convert(event.locationInWindow, from: nil)
         guard hypot(point.x - start.start.x, point.y - start.start.y) > Self.dragThreshold else { return }
         didDrag = true
@@ -419,22 +491,26 @@ final class OverviewContentView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         defer { cancelMouseGesture() }
-        guard let start = gesture else { return }
-        if didDrag {
-            // 交换目标由抬起位置决定，不由拖动过程中经过的格子决定；拖动不额外展开（方案 §13.1）。
-            let release = convert(event.locationInWindow, from: nil)
-            guard let target = slot(at: release)?.slot, target != start.slot else { return }
-            onAction?(.cardDragged(from: start.slot!, to: target))
-            return
-        }
-        guard let origin = start.slot, let identity = start.identity else {
-            // down/up 完整序列落在背景：消费本次交互，不穿透到后面的应用。
+        guard let start = gesture, geometrySearchQuery == searchQuery else { return }
+        let release = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(release) else { return }
+        guard let source = start.source else {
+            // down/up 都落在背景上才消费背景点击，不把跨入卡片的手势误判为点击。
+            guard slot(at: start.start) == nil, slot(at: release) == nil else { return }
             onAction?(.backgroundClicked(slotClicked: nil))
             return
         }
-        // 起点必须仍在同一格子里，否则这次按下落在已被重排的画面之上。
-        guard slotGeometryBySlot[origin]?.cellRect == start.cellRect else { return }
-        onAction?(.cardClicked(identity))
+        guard gestureCellIsCurrent(source, at: start.start) else { return }
+        if didDrag {
+            // 交换目标由抬起位置决定，不由拖动过程中经过的格子决定；拖动不额外展开（方案 §13.1）。
+            guard let target = slot(at: release), target.slot != source.slot,
+                  let originalTarget = start.eligibleTargets[target.slot],
+                  gestureCellIsCurrent(originalTarget, at: release) else { return }
+            onAction?(.cardDragged(from: source.slot, to: target.slot))
+            return
+        }
+        guard gestureCellIsCurrent(source, at: release) else { return }
+        onAction?(.cardClicked(source.identity))
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -493,7 +569,11 @@ final class OverviewContentView: NSView {
         default:
             // 其余按键交给输入法解释：中文候选（marked text）经 insertText 提交，
             // 不能用 event.characters 拼接假装支持输入法。
-            super.keyDown(with: event)
+            if event.modifierFlags.contains(.command) {
+                super.keyDown(with: event)
+            } else {
+                interpretKeyEvents([event])
+            }
         }
     }
 
@@ -516,13 +596,26 @@ final class OverviewContentView: NSView {
     }
 
     private func setQuery(_ text: String) {
-        searchQuery = text
+        setSearchQuery(text)
         onAction?(.search(text))
     }
 
     private func selectCurrent() {
-        guard let slot = selectedSlot, let entry = slotGeometryBySlot[slot] else { return }
-        onAction?(.cardClicked(entry.identity))
+        // 紧接输入的回车先兑现已合并的筛选，不丢按键，也不使用上一帧结果。
+        // Flush a pending filter on Return so fast typing never selects the previous frame.
+        synchronizePendingSearch?()
+        guard geometrySearchQuery == searchQuery else { return }
+        if let slot = selectedSlot, let entry = slotGeometryBySlot[slot] {
+            onAction?(.cardClicked(entry.identity))
+        } else if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // 键盘只在一块屏上，唯一结果可能在另一块屏。
+            // Resolve across all panels when the keyboard host is part of a multi-display overview.
+            if let resolveUniqueSearchResult {
+                if let result = resolveUniqueSearchResult(searchQuery) { onAction?(.cardClicked(result)) }
+            } else if slotRects.count == 1, let entry = slotRects.first {
+                onAction?(.cardClicked(entry.identity))
+            }
+        }
     }
 
     func setSelected(_ slot: SlotID?) {
@@ -535,7 +628,8 @@ final class OverviewContentView: NSView {
     /// 方向键按冻结网格里的实际邻接关系走，不按全局 SlotID 序号（方案 §13.2）：
     /// 稀疏编号与副屏格子不会因为序号跳跃而选错。空位与被筛掉的项本来就不在 slotRects 里。
     private func moveSelection(_ direction: DragDirection) {
-        guard !slotRects.isEmpty else { return }
+        synchronizePendingSearch?()
+        guard geometrySearchQuery == searchQuery, !slotRects.isEmpty else { return }
         let from = selectedSlot.flatMap { slotGeometryBySlot[$0] } ?? topLeadingEntry()
         guard let fromEntry = from else { return }
         let unit: CGVector

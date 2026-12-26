@@ -89,6 +89,50 @@ struct SessionReducerTests {
         return (state, list)
     }
 
+    @Test("退出清空筛选和旧目录，重开取得新目录后再接管键盘")
+    func reopeningWaitsForNewCatalog() throws {
+        var (state, list) = overview()
+        _ = Fixtures.dispatch(&state, .searchChanged("不存在"))
+        _ = Fixtures.dispatch(&state, .globalShortcut)
+        #expect(state.searchQuery.isEmpty)
+        #expect(state.records.isEmpty)
+        let opening = Fixtures.dispatch(&state, .globalShortcut)
+        #expect(!opening.contains(.setKeyboardFocus(.overview)))
+        #expect(state.keyboardFocus == .none)
+        let effects = Fixtures.dispatch(&state, .openConditionsChanged(conditions: Fixtures.granted, reopenIfReady: true))
+        let request = try #require(Fixtures.discoverRequest(effects))
+        let ready = Fixtures.dispatch(&state, .catalogUpdated(request: request, records: list))
+        #expect(ready.contains(.setKeyboardFocus(.overview)))
+        #expect(state.records.count == list.count)
+    }
+
+    @Test("最小化或暂不可捕获时不谎报启动，恢复后只重启已恢复的卡片")
+    func captureEligibilityFollowsLatestCatalog() throws {
+        var state = SessionState()
+        state.displays = Fixtures.displays
+        _ = Fixtures.dispatch(&state, .globalShortcut)
+        let opening = Fixtures.dispatch(&state, .openConditionsChanged(conditions: Fixtures.granted, reopenIfReady: true))
+        let request = try #require(Fixtures.discoverRequest(opening))
+        var list = Fixtures.records(4)
+        list[0].isMinimized = true
+        list[0].capture = .pausedMinimized
+        list[1].capture = .notCapturable("暂不可用")
+        list[2].capture = .permissionMissing
+        let ready = Fixtures.dispatch(&state, .catalogUpdated(request: request, records: list))
+        #expect(ready.contains(.startCapture([list[3].identity], generation: request.generation)))
+        for item in list.prefix(3) {
+            _ = Fixtures.dispatch(&state, .captureStarted(item.identity, generation: request.generation))
+            #expect(state.records[item.identity]?.capture == item.capture)
+        }
+        let date = Date()
+        _ = Fixtures.dispatch(&state, .captureFirstFrame(list[3].identity, date))
+        let refresh = try #require(Fixtures.discoverRequest(Fixtures.dispatch(&state, .reconcileTick)))
+        let recovered = Fixtures.dispatch(&state, .catalogUpdated(request: refresh, records: Fixtures.records(4)))
+        #expect(recovered.contains(.startCapture(list.prefix(3).map(\.identity), generation: refresh.generation)))
+        #expect(state.records[list[3].identity]?.capture == .live)
+        #expect(state.records[list[3].identity]?.lastValidFrameDate == date)
+    }
+
     @Test("快捷键打开：条件满足 -> 发现 -> 目录更新 -> 总览并启动捕获")
     func openFlow() {
         let (state, list) = overview(count: 4)

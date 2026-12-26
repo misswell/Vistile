@@ -43,7 +43,8 @@ final class OverviewWindowController {
     /// 显示器新增/移除由调用方重建控制器；这里只处理同一块屏的几何或倍率变化。
     func updateDisplay(_ display: DisplayInfo, mapper: CoordinateMapper) {
         guard display.id == displayID else { return }
-        guard display.visibleFrame != self.display.visibleFrame || display.backingScale != self.display.backingScale else { return }
+        guard display.visibleFrame != self.display.visibleFrame || display.backingScale != self.display.backingScale
+                || mapper.primaryHeight != self.mapper.primaryHeight else { return }
         self.display = display
         self.mapper = mapper
         let frame = Self.appKitFrame(for: display, mapper: mapper)
@@ -64,6 +65,7 @@ final class OverviewWindowController {
     /// 实际"在交互里可见"的事实。交互期间收起用 alpha 隐藏（下屏 orderOut 实测 460–496ms），
     /// 窗口仍 ordered；只有隐藏/退出/换屏才真正 orderOut。
     private var presented = false
+    private var dismissalRevision: UInt64 = 0
     var isVisible: Bool { presented }
     /// ordered 但已视觉收起的窗口：隐藏态收尾时要真正下屏。
     var isOrderedButHidden: Bool { panel.isVisible && !presented }
@@ -96,6 +98,7 @@ final class OverviewWindowController {
     }
 
     func show() {
+        dismissalRevision &+= 1
         panel.isReleasedWhenClosed = false
         presented = true
         panel.alphaValue = 1
@@ -130,9 +133,12 @@ final class OverviewWindowController {
     /// 这期间重开（show 恢复 alpha）则下屏自动取消，面板原地复用。
     func hideForUserDismissal() {
         hideCheaply()
-        let panel = self.panel
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            if panel.alphaValue == 0 { panel.orderOut(nil) }
+        contentView.endSession()
+        dismissalRevision &+= 1
+        let revision = dismissalRevision
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self, self.dismissalRevision == revision, self.isOrderedButHidden else { return }
+            self.panel.orderOut(nil)
         }
     }
 

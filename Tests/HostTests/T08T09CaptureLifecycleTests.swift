@@ -132,6 +132,29 @@ final class T08T09CaptureLifecycleTests: XCTestCase {
         XCTAssertTrue(coordinator.isLogicallyIdle)
         XCTAssertEqual(coordinator.activeStreamCount, 0)
         XCTAssertEqual(runs[0].unstoppedHandleCount, 0)
+        XCTAssertEqual(coordinator.trackedRunIdentityCount, 0)
+        runs[0].emitFailure("重复的启动失败")
+        await pump()
+        XCTAssertEqual(failedFacts, 1, "已消费的启动失败不能重复上报")
+    }
+
+    func testStopAllClearsRetiredRunAwaitingFailureCallback() async throws {
+        gateNextStart = true
+        failNextStart = true
+        coordinator.sync(targets: targets(1), tier: .balanced, activity: TransitionActivity())
+        await pump()
+        let run = try XCTUnwrap(runs.first)
+        let delayedFailure = try XCTUnwrap(run.onFailure)
+        run.onFailure = nil
+        run.openStartGate()
+        await pendingUntil { self.coordinator.activeStreamCount == 0 }
+        XCTAssertEqual(coordinator.trackedRunIdentityCount, 1)
+
+        coordinator.stopAll()
+        XCTAssertEqual(coordinator.trackedRunIdentityCount, 0)
+        delayedFailure(run.runID, "退出后才送达的失败")
+        await pump()
+        XCTAssertEqual(failedFacts, 0)
     }
 
     func testConcurrentStartsStayInsideTheBudget() async {
@@ -150,6 +173,65 @@ final class T08T09CaptureLifecycleTests: XCTestCase {
         XCTAssertEqual(coordinator.activeStreamCount, 6)
         XCTAssertEqual(coordinator.queuedStartCount, 0)
         XCTAssertEqual(startedFacts, 6)
+    }
+
+    func testRestartWaitsForOldRunWithoutBlockingOtherWindows() async {
+        gateNextStart = true
+        coordinator.sync(targets: targets(1), tier: .balanced, activity: TransitionActivity())
+        await pump()
+        let old = runs[0]
+        XCTAssertTrue(old.isSuspendedInStart)
+
+        coordinator.sync(targets: [], tier: .balanced, activity: TransitionActivity())
+        gateNextStart = false
+        coordinator.sync(targets: targets(2), tier: .balanced, activity: TransitionActivity())
+        await pump()
+
+        XCTAssertEqual(runs.filter { $0.identity == old.identity }.count, 1,
+                       "旧流还在启动时不能为同一窗口再建一条流")
+        XCTAssertTrue(runs.contains { $0.identity == HostFixtures.identity(1) },
+                      "等待旧流收敛不能阻塞其他窗口")
+        XCTAssertEqual(coordinator.queuedStartCount, 1)
+
+        old.openStartGate()
+        await pendingUntil { self.runs.filter { $0.identity == old.identity }.count == 2 }
+        XCTAssertEqual(old.totalStops, 1)
+        XCTAssertEqual(old.unstoppedHandleCount, 0)
+    }
+
+    func testStoppedRunCanBeReleased() async {
+        coordinator.sync(targets: targets(1), tier: .balanced, activity: TransitionActivity())
+        await pump()
+        let stoppedRun = { [weak run = runs.first] in run }
+        XCTAssertNotNil(stoppedRun())
+
+        coordinator.stopAll()
+        await coordinator.waitForQuiet()
+        runs.removeAll()
+        await pump()
+
+        XCTAssertNil(stoppedRun(), "捕获回调不能循环持有已停止的运行")
+    }
+
+    func testCancelledStartFailureDoesNotPreventRestart() async {
+        gateNextStart = true
+        failNextStart = true
+        coordinator.sync(targets: targets(1), tier: .balanced, activity: TransitionActivity())
+        await pump()
+        let old = runs[0]
+        XCTAssertTrue(old.isSuspendedInStart)
+
+        coordinator.sync(targets: [], tier: .balanced, activity: TransitionActivity())
+        gateNextStart = false
+        failNextStart = false
+        coordinator.sync(targets: targets(1), tier: .balanced, activity: TransitionActivity())
+        old.openStartGate()
+        await pendingUntil { self.runs.count == 2 && self.runs[1].phase == .running }
+        await pump()
+
+        XCTAssertEqual(failedFacts, 0, "已取消启动的晚到失败不能影响后续运行")
+        XCTAssertEqual(old.totalStops, 1)
+        XCTAssertEqual(coordinator.activeStreamCount, 1)
     }
 
     func testDestroyedWindowReleasesMailboxAndReportsTextureReclaim() async {
@@ -171,6 +253,30 @@ final class T08T09CaptureLifecycleTests: XCTestCase {
     }
 
     // MARK: - T09/A37 旧回调隔离（方案 §18 A37：迟到的旧 run 回调不污染新 mailbox、资源计数不增）
+
+    func testCallbacksAndFramesAreInvalidatedWhenRunIsStoppedInSameRound() async throws {
+        coordinator.sync(targets: targets(1), tier: .balanced, activity: TransitionActivity())
+        await pump()
+        let run = try XCTUnwrap(runs.first)
+        let mailbox = coordinator.mailbox(for: run.identity)
+        let frame = try HostFixtures.metalFrame(metal: metal, width: 160, height: 100)
+        run.frameForPublish = frame
+        facts = []
+        frameReports = []
+
+        // 已排入主队列的回调，执行时仍要确认该运行尚未停止。
+        run.onFramePublished?(run.runID, frame)
+        run.emitFirstFrame()
+        run.emitFailure("停止前排队的失败")
+        coordinator.sync(targets: [], tier: .balanced, activity: TransitionActivity())
+        run.emitFrame()
+        await coordinator.waitForQuiet()
+        await pump()
+
+        XCTAssertTrue(facts.isEmpty, "被停止的运行不能再报告首帧或失败")
+        XCTAssertTrue(frameReports.isEmpty, "被停止的运行不能再触发重绘")
+        XCTAssertNil(mailbox.lastPublishedAt, "停止后到达的帧不能改写保留的画面")
+    }
 
     func testLateCallbacksAfterStopAllCannotTouchTheNewRun() async throws {
         coordinator.sync(targets: targets(1), tier: .balanced, activity: TransitionActivity())
@@ -251,6 +357,117 @@ final class T08T09CaptureLifecycleTests: XCTestCase {
     }
 
     // MARK: - A35 连续滚动：合并到一个意图，最后可见集合正确（方案 §13.2、§18 A35）
+
+    func testFailedStartDiscardsPendingReconfigurationBeforeRetry() async throws {
+        var now: TimeInterval = 100
+        var scheduled: [() -> Void] = []
+        coordinator.reconfigurationClock = { now }
+        coordinator.displayCycleScheduler = { _, action in scheduled.append(action) }
+        gateNextStart = true
+        failNextStart = true
+        coordinator.sync(targets: [HostCapture.target(0, cellWidth: 320)],
+                         tier: .balanced, activity: TransitionActivity())
+        await pump()
+        let old = try XCTUnwrap(runs.first)
+        XCTAssertTrue(old.isSuspendedInStart)
+        coordinator.sync(targets: [HostCapture.target(0, cellWidth: 400)],
+                         tier: .balanced, activity: TransitionActivity())
+        XCTAssertEqual(coordinator.pendingReconfigurationCount, 1)
+        let oldCallback = try XCTUnwrap(scheduled.first)
+
+        old.openStartGate()
+        await pendingUntil { self.coordinator.activeStreamCount == 0 }
+        await pump()
+        XCTAssertEqual(failedFacts, 1)
+        XCTAssertEqual(coordinator.pendingReconfigurationCount, 0)
+
+        gateNextStart = false
+        failNextStart = false
+        coordinator.sync(targets: [HostCapture.target(0, cellWidth: 440)],
+                         tier: .balanced, activity: TransitionActivity())
+        await pump()
+        let current = try XCTUnwrap(runs.last)
+        now += 0.25
+        oldCallback()
+        await pump()
+        let expected = StreamConfig.build(cellWidth: 440, backingScale: 2,
+                                          sourceSize: HostCapture.target(0, cellWidth: 440).sourceSize,
+                                          tier: .balanced)
+        XCTAssertEqual(current.config, expected)
+        XCTAssertEqual(current.configurationUpdateCount, 0, "失败运行的旧配置不能覆盖重试")
+    }
+
+    func testOldReconfigurationCallbackCannotEraseNewRound() async throws {
+        var now: TimeInterval = 100
+        var scheduled: [(delay: TimeInterval, action: () -> Void)] = []
+        coordinator.reconfigurationClock = { now }
+        coordinator.displayCycleScheduler = { delay, action in scheduled.append((delay, action)) }
+
+        coordinator.sync(targets: [HostCapture.target(0, cellWidth: 320)],
+                         tier: .balanced, activity: TransitionActivity())
+        coordinator.sync(targets: [HostCapture.target(0, cellWidth: 400)],
+                         tier: .balanced, activity: TransitionActivity())
+        XCTAssertEqual(scheduled.count, 1)
+        XCTAssertEqual(try XCTUnwrap(scheduled.first).delay, 0.25, accuracy: 0.0001,
+                       "节流期间应延迟投递，不能在主队列持续空转")
+        let oldCallback = try XCTUnwrap(scheduled.first).action
+
+        coordinator.stopAll()
+        await coordinator.waitForQuiet()
+        coordinator.sync(targets: [HostCapture.target(0, cellWidth: 320)],
+                         tier: .balanced, activity: TransitionActivity())
+        await pump()
+        coordinator.sync(targets: [HostCapture.target(0, cellWidth: 400)],
+                         tier: .balanced, activity: TransitionActivity())
+        XCTAssertEqual(scheduled.count, 2)
+
+        oldCallback()
+        XCTAssertEqual(coordinator.pendingReconfigurationCount, 1, "旧回调不能丢掉新一轮的配置")
+        coordinator.sync(targets: [HostCapture.target(0, cellWidth: 440)],
+                         tier: .balanced, activity: TransitionActivity())
+        XCTAssertEqual(scheduled.count, 2, "旧回调不能重置新一轮的调度标记")
+
+        now += 0.25
+        scheduled[1].action()
+        await pump()
+        let current = try XCTUnwrap(runs.last)
+        let expected = StreamConfig.build(cellWidth: 440, backingScale: 2,
+                                          sourceSize: HostCapture.target(0, cellWidth: 440).sourceSize,
+                                          tier: .balanced)
+        XCTAssertEqual(current.config, expected)
+        XCTAssertEqual(current.configurationUpdateCount, 1)
+    }
+
+    func testReconfigurationWaitsUntilTransitionEnds() async throws {
+        var now: TimeInterval = 100
+        var scheduled: [() -> Void] = []
+        coordinator.reconfigurationClock = { now }
+        coordinator.displayCycleScheduler = { _, action in scheduled.append(action) }
+        coordinator.sync(targets: [HostCapture.target(0, cellWidth: 320)],
+                         tier: .balanced, activity: TransitionActivity())
+        await pump()
+        let run = try XCTUnwrap(runs.first)
+
+        coordinator.sync(targets: [HostCapture.target(0, cellWidth: 400)],
+                         tier: .balanced, activity: TransitionActivity())
+        XCTAssertEqual(scheduled.count, 1)
+        now += 1
+        coordinator.sync(targets: [HostCapture.target(0, cellWidth: 480)],
+                         tier: .balanced, activity: TransitionActivity(modeTransition: true))
+        let previouslyScheduled = try XCTUnwrap(scheduled.first)
+        scheduled.removeAll()
+        previouslyScheduled()
+        await pump()
+        XCTAssertEqual(run.configurationUpdateCount, 0)
+        XCTAssertEqual(coordinator.pendingReconfigurationCount, 1)
+        XCTAssertTrue(scheduled.isEmpty, "过渡期间不能反复排队重配")
+
+        coordinator.sync(targets: [HostCapture.target(0, cellWidth: 480)],
+                         tier: .balanced, activity: TransitionActivity())
+        await pump()
+        XCTAssertEqual(run.configurationUpdateCount, 1)
+        XCTAssertEqual(coordinator.pendingReconfigurationCount, 0)
+    }
 
     /// 滚动或拖分隔线会在几十毫秒里给出几十个尺寸 delta。
     /// 协调器必须把它们合并成"最新那一个意图"，而不是每个 delta 都改一次码流配置。

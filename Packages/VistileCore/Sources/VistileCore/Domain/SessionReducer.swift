@@ -310,7 +310,8 @@ public enum SessionReducer {
         case let .captureStarted(identity, generation):
             // 目录只看"记录是否至少属于这一次请求的代次"：目录另有自增计数器供无请求刷新使用，
             // 等号比较会让一次无请求刷新之后的所有 captureStarted 永远落空（卡在 .idle）。
-            guard var record = state.records[identity], generation <= record.sessionGeneration else { return [] }
+            guard var record = state.records[identity], generation <= record.sessionGeneration,
+                  record.capture == .idle, !record.isMinimized else { return [] }
             record.capture = .starting(generation: generation)
             state.records[identity] = record
             return []
@@ -336,10 +337,14 @@ public enum SessionReducer {
 
         case let .windowMinimized(identity, minimized):
             guard var record = state.records[identity] else { return [] }
+            let wasMinimized = record.isMinimized || record.capture == .pausedMinimized
             record.isMinimized = minimized
             record.capture = minimized ? .pausedMinimized : (record.capture == .pausedMinimized ? .idle : record.capture)
             state.records[identity] = record
-            return minimized ? WorkbenchReducer.handleWindowMinimized(&state, identity: identity) : []
+            if minimized { return WorkbenchReducer.handleWindowMinimized(&state, identity: identity) }
+            guard wasMinimized, state.mode == .workbench,
+                  let presentation = WorkbenchReducer.presentation(state) else { return [] }
+            return [.updateWorkbenchLayout(presentation)]
 
         case .reconcileTick:
             guard state.phase.isVisible, !state.isDiscoveryInFlight, !state.isDiscoveryBudgetExhausted else { return [] }
@@ -356,14 +361,20 @@ public enum SessionReducer {
             return []
 
         case let .cardDragged(from, to):
-            guard state.slots.identity(at: from) != nil, state.slots.identity(at: to) != nil else { return [] }
-            state.slots.swap(from, to)
-            // 交换的是占用关系，格子矩形留在原地；record.slot 必须一起改（方案 §8.2）。
+            guard from != to, let source = state.slots.identity(at: from),
+                  let destination = state.slots.identity(at: to) else { return [] }
+            // 同一面板内的手势才可交换。找不到两端时，登记表与网格都不改。
+            // A drag belongs to one panel. Commit both slots only after checking both cells.
             for (displayID, grid) in state.grids {
                 guard let lhs = grid.localCellIndex(of: from), let rhs = grid.localCellIndex(of: to) else { continue }
+                guard grid.identity(atLocalIndex: lhs) == source,
+                      grid.identity(atLocalIndex: rhs) == destination else { return [] }
+                state.slots.swap(from, to)
                 state.grids[displayID]?.swapCells(lhs, rhs)
+                state.records[source]?.slot = to
+                state.records[destination]?.slot = from
+                break
             }
-            state.syncRecordSlots()
             return []
 
         case let .policyChanged(policy):
@@ -415,13 +426,13 @@ public enum SessionReducer {
     private static func openSession(_ state: inout SessionState) -> [SessionEffect] {
         state.sessionID = UUID()
         state.phase = .preparing
-        state.keyboardFocus = .overview
+        state.keyboardFocus = .none
         state.pendingTarget = nil
         state.isExitPending = false
         state.pendingDiscovery = nil
         state.consecutiveDiscoveryFailures = 0
         state.transactions.removeAll()
-        return [.evaluateOpenConditions(reopenIfReady: true), .setKeyboardFocus(.overview)]
+        return [.evaluateOpenConditions(reopenIfReady: true)]
     }
 
     private static func closePreparingWithoutOpen(_ state: inout SessionState) -> [SessionEffect] {
@@ -739,11 +750,14 @@ public enum SessionReducer {
         state.consecutiveDiscoveryFailures = 0
         state.catalogGeneration = max(state.catalogGeneration, request.generation)
 
+        let rebuild = state.phase == .preparing || state.gridsAreStale
         let incoming = Set(records.map { $0.identity })
         var queued: [WindowRecord] = []
+        var needsCardRefresh = false
 
         for record in records {
-            if state.records[record.identity] == nil {
+            let previous = state.records[record.identity]
+            if !rebuild, previous == nil {
                 // 新窗口只允许进空格：格子矩形不会因为它的到来而移动（方案 §8.2）。
                 queued.append(record)
             }
@@ -754,17 +768,28 @@ public enum SessionReducer {
             }
             // slot 不因标题更新或源窗口调整尺寸而改变。
             var merged = record
-            merged.slot = state.slots.slot(for: record.identity)
-            if let previous = state.records[record.identity] {
-                merged.capture = merged.capture == .idle ? previous.capture : merged.capture
-                merged.slot = previous.slot ?? merged.slot
+            merged.slot = previous?.slot
+            if let previous, merged.capture == .idle {
+                // 只延续本轮运行状态。目录已确认恢复时，旧的最小化或不可捕获标记必须失效。
+                // Retain active capture only. A fresh eligible record clears obsolete restrictions.
+                switch previous.capture {
+                case .starting, .live, .lowFrequency:
+                    merged.capture = previous.capture
+                    merged.lastValidFrameDate = previous.lastValidFrameDate ?? merged.lastValidFrameDate
+                case .pausedMinimized, .notCapturable, .permissionMissing, .idle:
+                    break
+                }
+            }
+            // 轨道卡片持有记录的值拷贝。仅展示或预览输入有变化时重投影，忽略目录代次和帧时间。
+            // Rail cards store value copies. Ignore discovery generations and frame timestamps.
+            if !needsCardRefresh, state.mode == .workbench, let previous {
+                needsCardRefresh = previous.title != merged.title || previous.applicationName != merged.applicationName
+                    || previous.bundleID != merged.bundleID || previous.frame.size != merged.frame.size
+                    || previous.isMinimized != merged.isMinimized || previous.restriction != merged.restriction
+                    || previous.capture != merged.capture
             }
             state.records[record.identity] = merged
         }
-
-        // 排队窗口在合并完记录后放置：此时它可能已经能被前一格接受。
-        for record in queued { placeRecord(&state, record) }
-        state.syncRecordSlots()
 
         for identity in Array(state.records.keys) where !incoming.contains(identity) {
             // 关闭的窗口原 slot 成为占位，后面的窗口不依次前移。
@@ -775,10 +800,21 @@ public enum SessionReducer {
             state.discoverySequence.removeValue(forKey: identity)
             state.records.removeValue(forKey: identity)
         }
+        // 先释放同批消失的窗口。首轮和换屏只建一次网格，不逐个试放后再推倒重建。
+        // Reuse vacancies from this update and skip incremental placement on a full rebuild.
+        if rebuild {
+            rebuildGrids(&state)
+        } else if !queued.isEmpty {
+            for record in queued { placeRecord(&state, record) }
+            state.syncRecordSlots()
+        }
         // 放置完再判定：新卡片必须先有格子才谈得上启动捕获（方案 §8.2）。
-        let newlyCapturable = state.records.values.compactMap { record -> WindowIdentity? in
-            guard record.slot != nil, record.capture == .idle else { return nil }
-            return record.identity
+        var firstDisplayID: UInt32?
+        var newlyCapturable: [WindowIdentity] = []
+        for content in state.slots.slots {
+            guard let identity = content.identity, let record = state.records[identity] else { continue }
+            if firstDisplayID == nil { firstDisplayID = record.displayID }
+            if record.capture == .idle, !record.isMinimized { newlyCapturable.append(identity) }
         }
         // 工作台独立补位，不改变冻结的总览网格。
         // Workbench compaction does not move the frozen overview cells.
@@ -787,17 +823,12 @@ public enum SessionReducer {
         var effects: [SessionEffect] = []
         switch state.phase {
         case .preparing:
-            // 初次进入：用原算法选一次行列，之后冻结（方案 §8.1）。
-            rebuildGrids(&state)
-            let ordered = state.recordsInSlotOrder
-            effects.append(.showOverview(displayID: ordered.first?.displayID))
-            effects.append(.startCapture(ordered.map { $0.identity }, generation: request.generation))
+            effects.append(.showOverview(displayID: firstDisplayID))
+            effects.append(.startCapture(newlyCapturable, generation: request.generation))
             effects.append(.setKeyboardFocus(.overview))
             state.phase = .overview
             state.keyboardFocus = .overview
         case .overview, .focused, .expanding, .collapsing, .switching:
-            // 显示器变化后的第一次目录回来才重建网格；其余任何事件都不重排（方案 §8.2）。
-            if state.gridsAreStale { rebuildGrids(&state) }
             if !newlyCapturable.isEmpty {
                 effects.append(.startCapture(newlyCapturable, generation: request.generation))
             }
@@ -807,6 +838,9 @@ public enum SessionReducer {
             break
         }
         effects.append(contentsOf: workbenchEffects)
+        if needsCardRefresh, workbenchEffects.isEmpty, let presentation = WorkbenchReducer.presentation(state) {
+            effects.append(.updateWorkbenchLayout(presentation))
+        }
         return effects
     }
 

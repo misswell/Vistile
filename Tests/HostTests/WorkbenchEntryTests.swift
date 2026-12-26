@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Foundation
 import VistileCore
 import XCTest
@@ -94,11 +95,12 @@ final class WorkbenchEntryTests: XCTestCase {
     /// 预取/抓帧请求只做记录：本类多数用例不需要真实帧。
     private var singleFrameRequests: [WindowIdentity] = []
 
-    private func makeCoordinator(singleFrame: ((WindowIdentity, StreamConfig) async -> SingleFrameOutcome)? = nil) -> AppCoordinator {
+    private func makeCoordinator(displaySource: DisplayInfoSource = FakeDisplaySource(displays: [HostFixtures.display]),
+                                 singleFrame: ((WindowIdentity, StreamConfig) async -> SingleFrameOutcome)? = nil) -> AppCoordinator {
         catalog = WindowCatalog(permissions: permissions,
                                 axSource: catalogSource,
                                 contentSource: catalogSource,
-                                displaySource: FakeDisplaySource(displays: [HostFixtures.display]),
+                                displaySource: displaySource,
                                 sheetSource: catalogSource)
         capture = CaptureCoordinator(metal: metal,
                                      catalog: catalog,
@@ -142,6 +144,133 @@ final class WorkbenchEntryTests: XCTestCase {
         let controller = try XCTUnwrap(coordinator.controllers[displayID],
                                        "总览面板必须按屏建好")
         return controller.contentView
+    }
+
+    func testMovedWindowRendersInFrozenCellAndOrganizeClearsVacatedDisplay() throws {
+        let secondary = HostFixtures.display(id: 4_243, cgFrame: HostFixtures.visibleFrame.offsetBy(dx: -2_000, dy: 0),
+                                             scale: 1, isPrimary: false)
+        let moved = HostFixtures.identity(0)
+        catalogSource.setPublishedFrame(FakeCatalogSource.frame(for: 0).offsetBy(dx: -2_000, dy: 0), for: moved)
+        let coordinator = makeCoordinator(displaySource: FakeDisplaySource(displays: [HostFixtures.display, secondary]))
+        coordinator.toggleOverview()
+        try waitForVisibleOverview()
+        let original = try XCTUnwrap(coordinator.controllers[secondary.id]?.contentView)
+        let primary = try overviewView()
+        let center = try XCTUnwrap(original.cellCenter(for: moved))
+        catalogSource.setPublishedFrame(FakeCatalogSource.frame(for: 0), for: moved)
+        coordinator.refreshNow()
+        waitUntil(timeout: 3) { coordinator.state.records[moved]?.displayID == self.displayID }
+        XCTAssertEqual(coordinator.state.records[moved]?.displayID, displayID)
+        XCTAssertEqual(original.identityInCell(at: center), moved)
+        XCTAssertNil(primary.cellCenter(for: moved))
+        XCTAssertEqual(coordinator.cardRects[moved], coordinator.state.cellRect(for: moved))
+        coordinator.organizeNow()
+        XCTAssertNotNil(primary.cellCenter(for: moved))
+        XCTAssertNil(original.identityInCell(at: center), "空屏不得保留上次布局的点击目标")
+        XCTAssertTrue(original.accessibilityCardDescriptors.isEmpty)
+        XCTAssertTrue(original.lastRecords.isEmpty)
+    }
+
+    func testOverviewAddsAndRetiresPanelsWhenDisplaysChange() throws {
+        final class Displays: DisplayInfoSource {
+            var screens = [HostFixtures.display]
+            func displayInfos() -> [DisplayInfo] { screens }
+        }
+        let displays = Displays()
+        let coordinator = makeCoordinator(displaySource: displays)
+        coordinator.toggleOverview()
+        try waitForVisibleOverview()
+        let secondary = HostFixtures.display(id: 4_243, cgFrame: HostFixtures.visibleFrame.offsetBy(dx: -2_000, dy: 0),
+                                             scale: 1, isPrimary: false)
+        displays.screens.append(secondary)
+        catalog.rebuildDisplayMapping()
+        coordinator.dispatch(.displaysChanged)
+        waitUntil(timeout: 3) { !coordinator.state.isDiscoveryInFlight }
+        let added = try XCTUnwrap(coordinator.controllers[secondary.id])
+        XCTAssertTrue(added.isVisible)
+        XCTAssertTrue(added.contentView.lastRecords.isEmpty)
+        displays.screens = [HostFixtures.display]
+        catalog.rebuildDisplayMapping()
+        coordinator.dispatch(.displaysChanged)
+        waitUntil(timeout: 3) { !coordinator.state.isDiscoveryInFlight }
+        XCTAssertNil(coordinator.controllers[secondary.id])
+        XCTAssertFalse(added.isVisible)
+        XCTAssertTrue(try XCTUnwrap(coordinator.controllers[displayID]).keyboardAccepted)
+    }
+
+    func testOverviewSearchPausesHiddenCapturesAndRestoresThemOnClear() throws {
+        let coordinator = makeCoordinator()
+        coordinator.toggleOverview()
+        try waitForVisibleOverview()
+        let matching = HostFixtures.identity(2)
+        let all = Set(coordinator.state.records.keys)
+        let hidden = all.subtracting([matching])
+        let view = try overviewView()
+        let query = try XCTUnwrap(coordinator.state.records[matching]?.title)
+        coordinator.dispatch(.searchChanged(query))
+        coordinator.synchronizePendingVisuals()
+        let plan = coordinator.captureVisibilityPlan()
+        XCTAssertEqual(plan.visible, [matching])
+        XCTAssertEqual(plan.excluded, hidden)
+        XCTAssertEqual(view.accessibilityCardDescriptors.count, 1)
+        for identity in hidden { XCTAssertEqual(capture.mode(for: identity), .paused) }
+        XCTAssertEqual(capture.polledCount, 0)
+        coordinator.dispatch(.searchChanged(""))
+        coordinator.synchronizePendingVisuals()
+        XCTAssertEqual(coordinator.captureVisibilityPlan().visible, all)
+        XCTAssertEqual(view.accessibilityCardDescriptors.count, all.count)
+        for identity in all { XCTAssertNotEqual(capture.mode(for: identity), .paused) }
+    }
+
+    func testReturnResolvesUniqueSearchResultAcrossAllDisplays() throws {
+        let secondary = HostFixtures.display(id: 4_243, cgFrame: HostFixtures.visibleFrame.offsetBy(dx: -2_000, dy: 0),
+                                             scale: 1, isPrimary: false)
+        let target = HostFixtures.identity(0)
+        catalogSource.setPublishedFrame(FakeCatalogSource.frame(for: 0).offsetBy(dx: -2_000, dy: 0), for: target)
+        let coordinator = makeCoordinator(displaySource: FakeDisplaySource(displays: [HostFixtures.display, secondary]))
+        coordinator.toggleOverview()
+        try waitForVisibleOverview()
+        let primary = try overviewView()
+        let other = try XCTUnwrap(coordinator.controllers[secondary.id]?.contentView)
+        let recorder = ActionRecorder()
+        primary.onAction = recorder.record
+        other.onAction = recorder.record
+        coordinator.dispatch(.searchChanged("窗口"))
+        coordinator.synchronizePendingVisuals()
+        other.keyDown(with: HostEvents.key(kVK_Return))
+        XCTAssertTrue(recorder.actions.isEmpty, "副屏只有一张，但其他屏也有结果，不能误开")
+        let uniqueQuery = try XCTUnwrap(coordinator.state.records[target]?.title)
+        coordinator.dispatch(.searchChanged(uniqueQuery))
+        primary.keyDown(with: HostEvents.key(kVK_Return))
+        XCTAssertEqual(primary.searchQuery, uniqueQuery, "回车应结清同一显示周期内尚未上屏的筛选")
+        XCTAssertEqual(recorder.actions, [.cardClicked(target)])
+    }
+
+    func testDismissAndReopenWaitsForCatalogBeforeTakingKeyboardOrCapturing() async throws {
+        let coordinator = makeCoordinator()
+        coordinator.toggleOverview()
+        try await awaitUntil(timeout: 3) { coordinator.state.phase == .overview }
+        let panel = try XCTUnwrap(coordinator.controllers[displayID])
+        coordinator.dispatch(.searchChanged("无匹配结果"))
+        coordinator.synchronizePendingVisuals()
+        coordinator.hideNow()
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertTrue(panel.isOrderedButHidden, "协调器应允许面板延迟下屏")
+        XCTAssertTrue(panel.ignoresMouseEvents)
+        catalogSource.gatesNextCatalogLoad = true
+        defer { catalogSource.openCatalogLoadGate() }
+        coordinator.toggleOverview()
+        try await awaitUntil(timeout: 2) { self.catalogSource.isBlockedInCatalogLoad }
+        XCTAssertEqual(coordinator.state.phase, .preparing)
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertFalse(panel.keyboardAccepted)
+        XCTAssertEqual(capture.activeStreamCount + capture.polledCount, 0)
+        catalogSource.openCatalogLoadGate()
+        try await awaitUntil(timeout: 3) { coordinator.state.phase == .overview }
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertTrue(panel.keyboardAccepted)
+        XCTAssertTrue(panel.contentView.searchQuery.isEmpty)
+        XCTAssertEqual(panel.contentView.accessibilityCardDescriptors.count, 4)
     }
 
     /// 打开总览必须把 App 激活并置前：菜单栏点击时 App 通常不是活动应用，
@@ -872,6 +1001,33 @@ final class WorkbenchEntryTests: XCTestCase {
 
     // MARK: - 总览里出现新窗口：纳入卡片而不是整场消失
 
+    func testUnrelatedNewWindowDoesNotInterceptSwitchToExistingApp() throws {
+        let coordinator = makeCoordinator()
+        var activations = 0
+        coordinator.activateApplication = { activations += 1 }
+        coordinator.toggleOverview()
+        try waitForVisibleOverview()
+        let atOpen = activations
+        let existing = try XCTUnwrap(coordinator.state.records[HostFixtures.identity(1)]?.bundleID)
+        catalogSource.addWindows([4])
+        coordinator.refreshNow()
+        waitUntil(timeout: 3) { coordinator.state.records[HostFixtures.identity(4)] != nil }
+        XCTAssertNotNil(coordinator.state.records[HostFixtures.identity(4)])
+        coordinator.dispatch(.focusLost(origin: .otherApplication(bundleID: existing)))
+        XCTAssertEqual(coordinator.state.phase, .hidden)
+        XCTAssertEqual(activations, atOpen)
+    }
+
+    func testSwitchDuringLaunchGraceHonorsTheNewerApp() throws {
+        let coordinator = makeCoordinator()
+        coordinator.toggleOverview()
+        try waitForVisibleOverview()
+        let existing = try XCTUnwrap(coordinator.state.records[HostFixtures.identity(1)]?.bundleID)
+        coordinator.dispatch(.focusLost(origin: .otherApplication(bundleID: "com.test.launching")))
+        coordinator.dispatch(.focusLost(origin: .otherApplication(bundleID: existing)))
+        XCTAssertEqual(coordinator.state.phase, .hidden)
+    }
+
     /// 总览里打开新应用：新窗口作为新卡片留下，总览保持可见并重新置前。
     /// 以前这里会被当成"用户切走了"，整个总览直接消失。
     func testNewAppInOverviewKeepsOverviewAndAddsCard() throws {
@@ -896,6 +1052,8 @@ final class WorkbenchEntryTests: XCTestCase {
                         "新窗口必须作为卡片留在布局里")
         XCTAssertGreaterThan(activations, activationsAtOpen,
                              "总览被新应用抢走前台后必须重新激活并置前")
+        coordinator.dispatch(.focusLost(origin: .otherApplication(bundleID: bundleID)))
+        XCTAssertEqual(coordinator.state.phase, .hidden, "同次启动的窗口不能反复拦截用户主动切换")
     }
 
     /// 新应用的窗口可能比前台变更晚一轮目录才出现：宽限期里目录合并到就必须保下总览。
@@ -974,6 +1132,32 @@ final class WorkbenchEntryTests: XCTestCase {
         await oldRead.value
         XCTAssertEqual(coordinator.state.records[identity]?.frame, freshFrame,
                        "旧 AX 回调晚到时不得把旧会话几何写回新记录")
+        XCTAssertTrue(writer.writtenFrames.isEmpty)
+    }
+
+    func testSearchCancelsPendingClickAndRejectsStaleCardBeforeNextFrame() async throws {
+        let coordinator = makeCoordinator()
+        coordinator.toggleOverview()
+        try await awaitUntil(timeout: 3) { coordinator.state.phase == .overview }
+        let view = try overviewView()
+        let identity = HostFixtures.identity(0)
+        catalogSource.publishesAX = false
+        coordinator.refreshNow()
+        try await awaitUntil(timeout: 3) { coordinator.state.records[identity]?.confidence.allowsAXWrite == false }
+        catalogSource.publishesAX = true
+        catalogSource.gatesNextCatalogLoad = true
+        defer { catalogSource.openCatalogLoadGate() }
+        view.onAction?(.cardClicked(identity))
+        let review = try XCTUnwrap(coordinator.selectionReviewTask)
+        try await awaitUntil(timeout: 3) { self.catalogSource.isBlockedInCatalogLoad }
+        view.onAction?(.search("没有这样的窗口"))
+        view.onAction?(.cardClicked(identity))
+        XCTAssertTrue(review.isCancelled)
+        XCTAssertNil(coordinator.selectionReviewTask)
+        catalogSource.openCatalogLoadGate()
+        await review.value
+        XCTAssertEqual(coordinator.state.phase, .overview)
+        XCTAssertNil(coordinator.state.workbench.armed)
         XCTAssertTrue(writer.writtenFrames.isEmpty)
     }
 

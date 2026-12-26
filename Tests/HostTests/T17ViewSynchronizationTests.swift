@@ -164,6 +164,66 @@ final class T17ViewSynchronizationTests: XCTestCase {
         recorder.reset()
         send(.leftMouseUp, to: point)
         XCTAssertTrue(recorder.actions.isEmpty, "格子矩形变了还照旧发点击，等于点开另一个窗口")
+
+        sync(query: "")
+        send(.leftMouseDown, to: point)
+        send(.leftMouseDragged, to: center(of: 1))
+        sync(query: "", layout: compact)
+        send(.leftMouseUp, to: center(of: 1))
+        XCTAssertTrue(recorder.actions.isEmpty, "格子矩形变了不能继续交换")
+    }
+
+    func testClickIsCancelledIfPressedWindowChangesAndReturns() {
+        let point = center(of: 0)
+        send(.leftMouseDown, to: point)
+        replaceRecord(0, with: 4, inSlot: 0)
+        XCTAssertEqual(view.identityInCell(at: point), HostFixtures.identity(4), "替换必须发生在同一格")
+        replaceRecord(4, with: 0, inSlot: 0)
+        send(.leftMouseUp, to: point)
+        XCTAssertTrue(recorder.actions.isEmpty, "中途换过窗口的手势不能因原窗口回来而复活")
+    }
+
+    func testDragIsCancelledWhenPressedWindowChanges() {
+        let from = center(of: 0)
+        let to = center(of: 1)
+        send(.leftMouseDown, to: from)
+        replaceRecord(0, with: 4, inSlot: 0)
+        send(.leftMouseDragged, to: to)
+        send(.leftMouseUp, to: to)
+        XCTAssertTrue(recorder.actions.isEmpty, "开始拖动前换窗不能交换新窗口")
+
+        replaceRecord(4, with: 0, inSlot: 0)
+        send(.leftMouseDown, to: from)
+        send(.leftMouseDragged, to: to)
+        replaceRecord(0, with: 4, inSlot: 0)
+        send(.leftMouseUp, to: to)
+        XCTAssertTrue(recorder.actions.isEmpty, "拖动中换窗不能交换新窗口")
+    }
+
+    func testDragRejectsTargetThatChangedAndReturned() {
+        let from = center(of: 0)
+        let to = center(of: 1)
+        send(.leftMouseDown, to: from)
+        send(.leftMouseDragged, to: to)
+        replaceRecord(1, with: 4, inSlot: 1)
+        replaceRecord(4, with: 1, inSlot: 1)
+        send(.leftMouseUp, to: to)
+        XCTAssertTrue(recorder.actions.isEmpty, "中途换过窗口的目标不能在恢复后参与交换")
+    }
+
+    func testSelectionDoesNotTransferToReplacementWindow() {
+        view.setSelected(SlotID(index: 0))
+        replaceRecord(0, with: 4, inSlot: 0)
+        recorder.reset()
+        view.keyDown(with: HostEvents.key(kVK_Return))
+        XCTAssertTrue(recorder.actions.isEmpty, "同一格换窗后不能把旧选择转移给新窗口")
+    }
+
+    private func replaceRecord(_ oldIndex: Int, with newIndex: Int, inSlot slot: Int) {
+        records.removeValue(forKey: HostFixtures.identity(oldIndex))
+        let replacement = HostFixtures.record(newIndex, slot: slot)
+        records[replacement.identity] = replacement
+        sync(query: "")
     }
 
     /// P0 探针造真实鼠标事件用的就是这两个入口。它们必须和测试独立换算出的格子中心一致，

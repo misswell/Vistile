@@ -201,20 +201,31 @@ public struct SessionState: Sendable {
     }
 
     public func cellRect(for identity: WindowIdentity) -> CGRect? {
-        grids[displayID(of: identity) ?? 0]?.rect(of: identity)
+        // 窗口移动或借用另一屏的空格后，总览仍按原格显示。
+        // The frozen cell can be on a different display from the live window.
+        guard let (displayID, cell) = gridCell(for: identity) else { return nil }
+        return grids[displayID]?.cellRect(at: cell.localIndex)
     }
 
     /// record.slot、registry、grid 三处占用关系必须一次写完。
     public mutating func syncRecordSlots() {
-        for (identity, var record) in records {
-            record.slot = slots.slot(for: identity)
-            records[identity] = record
+        var positions: [WindowIdentity: SlotID] = [:]
+        positions.reserveCapacity(slots.slots.count)
+        for (index, content) in slots.slots.enumerated() {
+            if let identity = content.identity { positions[identity] = SlotID(index: index) }
+        }
+        for identity in Array(records.keys) where records[identity]?.slot != positions[identity] {
+            records[identity]?.slot = positions[identity]
         }
     }
 
     /// 会话结束：冻结网格不再有意义，但跨会话的顺序偏好要保留（方案 §8.2）。
     /// 工作台同样清空：下次打开必须回到总览（方案 §4.5），不得从上次的主窗口恢复。
     public mutating func resetForHiddenSession() {
+        searchQuery = ""
+        records.removeAll()
+        discoverySequence.removeAll()
+        recordSequence = 0
         grids = [:]
         gridsAreStale = false
         slots = SlotRegistry(capacity: slots.capacity, orderPreference: slots.orderPreference)

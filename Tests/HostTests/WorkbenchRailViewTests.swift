@@ -66,6 +66,7 @@ final class WorkbenchRailViewTests: XCTestCase {
         case .leftMouseDown: view.mouseDown(with: event)
         case .leftMouseDragged: view.mouseDragged(with: event)
         case .leftMouseUp: view.mouseUp(with: event)
+        case .mouseMoved: view.mouseMoved(with: event)
         default: XCTFail("测试未覆盖的鼠标事件类型：\(type.rawValue)")
         }
     }
@@ -129,6 +130,38 @@ final class WorkbenchRailViewTests: XCTestCase {
         try send(.leftMouseDown, to: view, at: gap)
         try send(.leftMouseUp, to: view, at: gap)
         XCTAssertTrue(actions.isEmpty, "落在空隙的点击不能算一次选择：\(actions)")
+    }
+
+    func testReplacingPressedCardCancelsClickAndDrag() throws {
+        let top = controller.topRail
+        let side = controller.sideRail
+        let sourceSlot = topSlot(0)
+        let otherSlot = topSlot(1)
+        let original = try XCTUnwrap(fixture.placement.occupant(at: sourceSlot))
+        let replacement = try XCTUnwrap(fixture.placement.occupant(at: otherSlot))
+
+        for isDrag in [false, true] {
+            sync()
+            actions.removeAll()
+            let start = try XCTUnwrap(top.cellCenter(for: sourceSlot))
+            let sideCenter = try XCTUnwrap(side.cellCenter(for: sideSlot(0)))
+            let screenTarget = try panel(of: side).convertPoint(toScreen: side.convert(sideCenter, to: nil))
+            let topWindowTarget = try panel(of: top).convertPoint(fromScreen: screenTarget)
+            let dragTarget = top.convert(topWindowTarget, from: nil)
+            try send(.leftMouseDown, to: top, at: start)
+            if isDrag {
+                try send(.leftMouseDragged, to: top, at: CGPoint(x: start.x + 20, y: start.y))
+            }
+
+            var placement = fixture.placement
+            XCTAssertTrue(placement.swapSlots(sourceSlot, otherSlot))
+            sync(placement: placement)
+            XCTAssertEqual(top.cellCenter(for: sourceSlot), start, "换位后格子几何保持不变")
+            XCTAssertEqual(top.lastCards[sourceSlot]?.identity, replacement)
+            XCTAssertNotEqual(replacement, original)
+            try send(.leftMouseUp, to: top, at: isDrag ? dragTarget : start)
+            XCTAssertTrue(actions.isEmpty, "按下后占用者改变，不能点击旧窗口或拖动新窗口：\(actions)")
+        }
     }
 
     // MARK: - H01/H09 拖动
@@ -196,6 +229,98 @@ final class WorkbenchRailViewTests: XCTestCase {
         XCTAssertEqual(identity, try XCTUnwrap(fixture.placement.occupant(at: lastSlot)))
     }
 
+    func testClippedCardHitsAndAccessibilityStayInsideViewport() throws {
+        fixture = HostWorkbench.fixture(count: 12, sideFirst: 8, sideSlots: 12)
+        let offset = fixture.layout.sideCardSize.height * 0.75
+        XCTAssertGreaterThan(fixture.layout.maxSideScroll, offset)
+        sync(side: offset)
+
+        let side = controller.sideRail
+        let slot = sideSlot(0)
+        let cardRect = try XCTUnwrap(side.chrome(for: slot)?.container.frame)
+        let visibleRect = cardRect.intersection(side.bounds)
+        XCTAssertGreaterThan(visibleRect.height, 0)
+        XCTAssertLessThan(visibleRect.height, cardRect.height)
+        let hiddenPoint = CGPoint(x: cardRect.midX, y: (side.bounds.maxY + cardRect.maxY) / 2)
+        XCTAssertFalse(side.bounds.contains(hiddenPoint))
+        XCTAssertTrue(cardRect.contains(hiddenPoint))
+        XCTAssertNil(side.hitTestCard(at: hiddenPoint))
+        XCTAssertNil(side.hitTestSlot(at: hiddenPoint))
+        XCTAssertNil(side.contextMenu(forLocalPoint: hiddenPoint))
+
+        let visibleCenter = CGPoint(x: visibleRect.midX, y: visibleRect.midY)
+        XCTAssertEqual(try XCTUnwrap(side.cellCenter(for: slot)), visibleCenter)
+        XCTAssertEqual(side.hitTestCard(at: visibleCenter)?.slot, slot)
+
+        for (view, firstSlot) in [(controller.topRail, topSlot(0)), (side, slot)] {
+            let card = try XCTUnwrap(view.chrome(for: firstSlot)?.container.frame)
+            let visible = card.intersection(view.bounds)
+            let expected = try panel(of: view).convertToScreen(view.convert(visible, to: nil))
+            let descriptor = try XCTUnwrap(view.accessibilityCardDescriptors.first)
+            XCTAssertEqual(descriptor.screenRect, expected)
+            let element = try XCTUnwrap(view.accessibilityChildren()?.first as? CardAccessibilityElement)
+            XCTAssertEqual(element.accessibilityFrame(), expected)
+        }
+
+        // 控制器从屏幕坐标反查两个视图：不能把视口外的隐藏部分当成拖放目标。
+        let top = controller.topRail
+        let start = try XCTUnwrap(top.cellCenter(for: topSlot(0)))
+        let hiddenScreen = try panel(of: side).convertPoint(toScreen: side.convert(hiddenPoint, to: nil))
+        let topWindowPoint = try panel(of: top).convertPoint(fromScreen: hiddenScreen)
+        let outsideTarget = top.convert(topWindowPoint, from: nil)
+        XCTAssertNil(top.hitTestSlot(at: outsideTarget))
+        try send(.leftMouseDown, to: top, at: start)
+        try send(.leftMouseDragged, to: top, at: CGPoint(x: start.x + 20, y: start.y))
+        try send(.leftMouseUp, to: top, at: outsideTarget)
+        XCTAssertTrue(actions.isEmpty, "裁掉的区域不能接收跨栏拖放：\(actions)")
+    }
+
+    func testHoverFollowsCardsUnderStationaryPointerAfterScrolling() throws {
+        fixture = HostWorkbench.fixture(count: 12, sideFirst: 8, sideSlots: 12)
+        sync()
+        let side = controller.sideRail
+        let point = try XCTUnwrap(side.cellCenter(for: sideSlot(0)))
+        let first = try XCTUnwrap(fixture.placement.occupant(at: sideSlot(0)))
+        let second = try XCTUnwrap(fixture.placement.occupant(at: sideSlot(1)))
+        let third = try XCTUnwrap(fixture.placement.occupant(at: sideSlot(2)))
+        let firstRecord = try XCTUnwrap(fixture.state.records[first])
+        let secondRecord = try XCTUnwrap(fixture.state.records[second])
+        let thirdRecord = try XCTUnwrap(fixture.state.records[third])
+
+        try send(.mouseMoved, to: side, at: point)
+        XCTAssertEqual(side.toolTip, "\(firstRecord.applicationName) — \(firstRecord.title)")
+        let offset = fixture.layout.sideCardSize.height + fixture.layout.style.cardGap
+        XCTAssertGreaterThan(fixture.layout.maxSideScroll, offset)
+        sync(side: offset)
+        XCTAssertEqual(side.hitTestCard(at: point)?.slot, sideSlot(1))
+        XCTAssertEqual(side.toolTip, "\(secondRecord.applicationName) — \(secondRecord.title)")
+
+        var placement = fixture.placement
+        XCTAssertTrue(placement.swapSlots(sideSlot(1), sideSlot(2)))
+        sync(side: offset, placement: placement)
+        XCTAssertEqual(side.hitTestCard(at: point)?.identity, third)
+        XCTAssertEqual(side.toolTip, "\(thirdRecord.applicationName) — \(thirdRecord.title)")
+
+        sync(side: offset, query: "App1")
+        XCTAssertNil(side.hitTestCard(at: point))
+        XCTAssertNil(side.toolTip, "过滤后不能保留已经消失的卡片提示")
+    }
+
+    func testHoverFollowsPointerAfterDragEnds() throws {
+        let top = controller.topRail
+        let start = try XCTUnwrap(top.cellCenter(for: topSlot(0)))
+        let end = try XCTUnwrap(top.cellCenter(for: topSlot(1)))
+        let destination = try XCTUnwrap(top.lastCards[topSlot(1)]?.record)
+
+        try send(.mouseMoved, to: top, at: start)
+        try send(.leftMouseDown, to: top, at: start)
+        try send(.leftMouseDragged, to: top, at: end)
+        try send(.leftMouseUp, to: top, at: end)
+
+        XCTAssertEqual(top.toolTip, "\(destination.applicationName) — \(destination.title)")
+        guard case .railCardDragged = actions.first else { return XCTFail("拖动仍应走原有落点路径") }
+    }
+
     // MARK: - H02 键盘策略
 
     func testRailPanelsNeverTakeKeyOutsideSearch() throws {
@@ -231,6 +356,24 @@ final class WorkbenchRailViewTests: XCTestCase {
             XCTAssertGreaterThan(view.visibleCardCount, 0, "默认投影下每条栏都得有可命中的卡片")
         }
         XCTAssertEqual(top.visibleCardCount + side.visibleCardCount, 3, "两张顶栏卡片加一张侧栏卡片")
+    }
+
+    func testViewportResizeRedrawsOnceWithoutNewFrames() throws {
+        let view = controller.topRail
+        let firstCard = try XCTUnwrap(view.chrome(for: topSlot(0))?.container.frame)
+        XCTAssertEqual(view.visibleCardCount, 2)
+        XCTAssertGreaterThan(firstCard.midX, 1)
+        let before = renderer.diagnostics().draws
+        view.redraw(using: renderer, mailboxes: { _ in nil })
+        XCTAssertEqual(renderer.diagnostics().draws, before)
+
+        view.setFrameSize(CGSize(width: firstCard.midX, height: view.frame.height))
+        XCTAssertEqual(view.visibleCardCount, 1, "调整视口时可见项缓存必须失效")
+        XCTAssertNil(view.cellCenter(for: topSlot(1)))
+        view.redraw(using: renderer, mailboxes: { _ in nil })
+        XCTAssertEqual(renderer.diagnostics().draws, before + 1, "视口改变时必须更新画面")
+        view.redraw(using: renderer, mailboxes: { _ in nil })
+        XCTAssertEqual(renderer.diagnostics().draws, before + 1, "几何与帧不变时不重复绘制")
     }
 
     func testRailShellsAreTransparentRoundedAndStatic() throws {
@@ -647,6 +790,47 @@ final class WorkbenchRailViewTests: XCTestCase {
             return true
         }, "松手后还在自动滚 = 定时器泄漏：\(actions.dropFirst(countAtRelease))")
     }
+
+    func testDragAutoScrollStopsWhenReturningToStartOrLeavingRail() throws {
+        fixture = HostWorkbench.fixture(count: 12, sideFirst: 8, sideSlots: 12)
+        sync()
+        let side = controller.sideRail
+        let start = try XCTUnwrap(side.cellCenter(for: sideSlot(0)))
+        XCTAssertGreaterThan(start.y, side.bounds.minY + 36)
+        XCTAssertLessThan(start.y, side.bounds.maxY - 36)
+        let nearBottom = CGPoint(x: start.x, y: side.bounds.minY + 6)
+        let outsideSide = CGPoint(x: side.bounds.minX - 10, y: nearBottom.y)
+
+        func scrollCount() -> Int {
+            actions.filter {
+                if case .railScrolled = $0 { return true }
+                return false
+            }.count
+        }
+        func spinRunLoop() {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+        }
+
+        try send(.leftMouseDown, to: side, at: start)
+        try send(.leftMouseDragged, to: side, at: nearBottom)
+        spinRunLoop()
+        XCTAssertGreaterThan(scrollCount(), 0)
+
+        try send(.leftMouseDragged, to: side, at: start)
+        let countAtStart = scrollCount()
+        spinRunLoop()
+        XCTAssertEqual(scrollCount(), countAtStart, "拖动已开始后回到起点，也必须停止边缘滚动")
+
+        try send(.leftMouseDragged, to: side, at: nearBottom)
+        spinRunLoop()
+        XCTAssertGreaterThan(scrollCount(), countAtStart, "回到边缘后仍可继续滚动")
+        try send(.leftMouseDragged, to: side, at: outsideSide)
+        let countOutside = scrollCount()
+        spinRunLoop()
+        XCTAssertEqual(scrollCount(), countOutside, "跨栏拖动离开侧栏后不能继续滚动原栏")
+        try send(.leftMouseUp, to: side, at: outsideSide)
+    }
+
     func testTopTrackpadKeepsDominantAxisThroughMomentum() throws {
         let top = controller.topRail
         let first = try wheel(deltaY: -24, deltaX: -1, phase: .began)

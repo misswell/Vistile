@@ -1,5 +1,20 @@
 # Vistile
 
+## 0.1.68-beta.2 (84) — 2026-12-27
+
+- 窗口移屏时，总览仍按原格显示卡片，整理后再移屏。同轮关闭和新增窗口时先释放空位。回归见 `GridFreezeTests`、`T11MultiDisplayFrameTests` 和 `WorkbenchEntryTests.testMovedWindowRendersInFrozenCellAndOrganizeClearsVacatedDisplay`。
+  Keep overview cards in their original cells until Organize and reuse vacancies from the same catalog refresh. Check frozen grids, display frames and the moved-window case above.
+- 快速重开时等新目录再接管键盘，不带回旧筛选。新窗口只响应所属应用的激活，后续切换优先。回归见 `SessionReducerTests.reopeningWaitsForNewCatalog` 和 `WorkbenchEntryTests.testSwitchDuringLaunchGraceHonorsTheNewerApp`。
+  Wait for the new catalog before taking focus on reopen, clear prior filters and honor the latest app switch. Check the reopen and activation cases above.
+- 搜索后立即按回车应按最新结果处理，未选择时只打开跨屏唯一结果。按下后卡片被替换应取消点击或拖动。回归见 `T01ActionRoutingTests`、`T17ViewSynchronizationTests` 和 `WorkbenchEntryTests.testReturnResolvesUniqueSearchResultAcrossAllDisplays`。
+  Flush pending search results on Return, require a unique match across displays without a selection and cancel gestures when the pressed card changes. Run the input and view synchronization tests above.
+- 工作台改名或解除最小化后同步更新卡片，保留卡位。侧栏滚动后悬停提示跟随指针，点击和辅助功能坐标限于可见区域。回归见 `WorkbenchTests.testTitleUpdateAndCatalogReorderNeverMoveOccupants`、`testRestoringRailWindowRefreshesItsPreviewWithoutMovingIt` 和 `WorkbenchRailViewTests`。
+  Refresh renamed and restored cards in place, update hover text after scrolling and clip hit and accessibility bounds to the viewport. Check the workbench and rail tests above.
+- 搜索隐藏的卡片暂停捕获，重配等待节流到期，旧流的回调不能改写新流。回归见 `T08T09CaptureLifecycleTests`、`SessionReducerTests.captureEligibilityFollowsLatestCatalog` 和 `WorkbenchEntryTests.testOverviewSearchPausesHiddenCapturesAndRestoresThemOnClear`。
+  Pause filtered previews, respect the reconfiguration interval and reject callbacks from retired streams. Run the capture lifecycle, eligibility and search tests above.
+- 实机仍需覆盖双屏热插拔、工作台补位时连续切换、中文输入、VoiceOver、真实捕获启停和升级后的权限保留。beta.1 与 beta.2 的数字版本相同，beta.1 需手动下载安装包。
+  Live checks remain for display hot-plug, rapid switching during rail compaction, Chinese input, VoiceOver, capture restarts and permission retention. Both betas carry the same numeric version, so beta.1 requires a manual download.
+
 ## 0.1.68-beta.1 (83) — 2026-12-24
 
 - 工作台关闭窗口或拖动卡片留下空位时，后续卡片按原顺序补位。切换进行中会等切换结束，并按窗口身份匹配排队的点击。

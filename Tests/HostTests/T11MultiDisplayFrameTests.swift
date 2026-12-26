@@ -113,6 +113,19 @@ final class T11MultiDisplayFrameTests: XCTestCase {
 
     // MARK: - §9.1 同一块屏的几何变化要走更新路径，不能停在初始化时的值
 
+    func testSecondaryTracksPrimaryHeightEvenIfSecondaryFrameDoesNotChange() {
+        let secondary = HostFixtures.display(id: 2,
+                                             cgFrame: CGRect(x: 1_440, y: 0, width: 1_920, height: 1_080),
+                                             scale: 1, isPrimary: false)
+        let controller = makeController(display: secondary, mapper: CoordinateMapper(displays: [primary, secondary]))
+        XCTAssertEqual(controller.appKitPanelFrame.minY, -180)
+        let taller = HostFixtures.display(id: 1, cgFrame: CGRect(x: 0, y: 0, width: 1_440, height: 1_200),
+                                          scale: 2, isPrimary: true)
+        controller.updateDisplay(secondary, mapper: CoordinateMapper(displays: [taller, secondary]))
+        XCTAssertEqual(controller.appKitPanelFrame.minY, 120)
+        XCTAssertEqual(controller.frameInCG, secondary.visibleFrame)
+    }
+
     func testUpdateDisplayAppliesNewGeometryAndIgnoresOtherDisplay() {
         let secondary = HostFixtures.display(id: 2,
                                              cgFrame: CGRect(x: 1_440, y: 0, width: 1_920, height: 1_080),

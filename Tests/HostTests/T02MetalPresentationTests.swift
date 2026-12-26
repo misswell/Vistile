@@ -278,6 +278,26 @@ final class T02MetalPresentationTests: XCTestCase {
                        "没有新帧且几何未变时不该再提交一次整屏绘制")
     }
 
+    func testDismissalClearsInputAndForcesOneNewDrawEvenWhenLayoutIsUnchanged() throws {
+        let frame = try HostFixtures.metalFrame(metal: metal)
+        let mailbox = FrameMailbox<MetalFrame>()
+        mailbox.publish(frame, generation: mailbox.currentGeneration)
+        sync(Dictionary(uniqueKeysWithValues: records.keys.map { ($0, mailbox) }))
+        controller.hideForUserDismissal()
+        renderer.releaseAll()
+        XCTAssertTrue(view.accessibilityCardDescriptors.isEmpty)
+        XCTAssertTrue(view.lastRecords.isEmpty)
+        XCTAssertTrue(view.metalLayer.isHidden)
+
+        let before = renderer.diagnostics()
+        sync()
+        XCTAssertEqual(renderer.diagnostics().submissions, before.submissions + 1)
+        XCTAssertFalse(view.metalLayer.isHidden)
+        XCTAssertEqual(renderer.retainedTextureCount, 0)
+        sync()
+        XCTAssertEqual(renderer.diagnostics().draws, before.draws + 1)
+    }
+
     /// 新帧版本推进后要再提交一次，且仍然只 present 一个 drawable。
     func testFreshFrameTriggersAnotherPresent() throws {
         let frame = try HostFixtures.metalFrame(metal: metal)

@@ -2678,7 +2678,14 @@ final class WorkbenchTests: XCTestCase {
             copy.title = "改名 \(record.identity.windowID)"
             return copy
         }
-        try updateCatalog(&state, records: Array(renamed.reversed()))
+        let snapshot = try XCTUnwrap(state.workbench.snapshot)
+        let updates = try updateCatalog(&state, records: Array(renamed.reversed()))
+        let projection = try XCTUnwrap(presentations(updates).last)
+        XCTAssertEqual(projection.snapshot, snapshot)
+        XCTAssertEqual(projection.mainRecord?.title, renamed[0].title)
+        XCTAssertEqual(projection.card(for: list[1].identity)?.record.title, renamed[1].title)
+        let unchanged = try updateCatalog(&state, records: renamed)
+        XCTAssertTrue(presentations(unchanged).isEmpty, "目录顺序变化不应重建相同的轨道投影")
         let after = state.workbench.placement.occupants
         XCTAssertEqual(after.count, before.count)
         for (slot, identity) in before {
@@ -2687,6 +2694,23 @@ final class WorkbenchTests: XCTestCase {
         XCTAssertEqual(state.workbench.placement.main, list[0].identity)
         XCTAssertEqual(state.records[list[0].identity]?.title, "改名 \(list[0].identity.windowID)",
                        "标题事实要真的更新，否则这条断言只是空转")
+    }
+
+    func testRestoringRailWindowRefreshesItsPreviewWithoutMovingIt() throws {
+        var (state, list) = openState(count: 6)
+        enterWorkbench(&state, target: list[0].identity)
+        let identity = list[1].identity
+        let slot = try XCTUnwrap(state.workbench.placement.slot(of: identity))
+        let minimized = Fixtures.dispatch(&state, .windowMinimized(identity, true))
+        XCTAssertEqual(presentations(minimized).last?.card(for: identity)?.record.capture, .pausedMinimized)
+
+        let restored = Fixtures.dispatch(&state, .windowMinimized(identity, false))
+        let card = try XCTUnwrap(presentations(restored).last?.card(for: identity))
+        XCTAssertFalse(card.record.isMinimized)
+        XCTAssertEqual(card.record.capture, .idle)
+        XCTAssertEqual(card.slot, slot)
+        XCTAssertEqual(state.workbench.placement.main, list[0].identity)
+        XCTAssertTrue(Fixtures.dispatch(&state, .windowMinimized(identity, false)).isEmpty)
     }
 
     /// A31（方案 §12）：滚动偏移的唯一来源是投影——返回总览再选回原 A，上次离开时的非零偏移还在。

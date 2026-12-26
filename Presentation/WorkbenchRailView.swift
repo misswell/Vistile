@@ -35,6 +35,9 @@ final class WorkbenchRailView: NSView {
 
     private var slotRects: [SlotGeometry] = []
     private var slotGeometryBySlot: [RailSlotID: SlotGeometry] = [:]
+    private var visibleSlotRects: [SlotGeometry] = []
+    private var visibleSlotBounds: CGRect?
+    private var lastDrawBounds: CGRect?
     private var chromeLayers: [RailSlotID: CardChrome] = [:]
     private var emptyLayers: [RailSlotID: EmptySlotChrome] = [:]
     private(set) var lastCards: [RailSlotID: WorkbenchCard] = [:]
@@ -44,6 +47,7 @@ final class WorkbenchRailView: NSView {
     /// 最近一次投影里的滚动偏移：scrollWheel 在它基础上提出新值。
     private(set) var scrollOffset: CGFloat = 0
     private var hoveredSlot: RailSlotID?
+    private var hoverScreenPoint: CGPoint?
     private var accentColor = NSColor.controlAccentColor
     private var showsTitles = true
     private var chromeStyle = OverviewStyle.standard
@@ -159,11 +163,21 @@ final class WorkbenchRailView: NSView {
         for entry in slotRects where slotGeometryBySlot[entry.slot] == nil {
             slotGeometryBySlot[entry.slot] = entry
         }
+        let geometryChanged = slotRects != oldGeometry
+        if geometryChanged { visibleSlotBounds = nil }
+        if let gesture, let slot = gesture.slot,
+           slotGeometryBySlot[slot]?.identity != gesture.identity {
+            cancelMouseGesture()
+        }
+        if gesture == nil, let hoverScreenPoint, let window {
+            let point = convert(window.convertPoint(fromScreen: hoverScreenPoint), from: nil)
+            updateHover(point)
+        }
 
         // 装饰层只保留此刻可能被看见的 slot：滚动轨道可以很长，不为屏幕外的卡片建层。
         let emptySet = Set(emptySlots)
         var keep: Set<RailSlotID> = []
-        for entry in slotRects where entry.cellRect.intersects(bounds) {
+        for entry in visibleGeometry() {
             keep.insert(entry.slot)
             if let identity = entry.identity, hiddenIdentities.contains(identity) {
                 // 这张卡片此刻由过渡承载层绘制：栏里的副本（画面、底板、标题）一起藏起来。
@@ -206,7 +220,6 @@ final class WorkbenchRailView: NSView {
             emptyLayers.removeValue(forKey: slot)
         }
 
-        let geometryChanged = slotRects != oldGeometry
         let forced = geometryChanged || hiddenDirty || renderConfigurationDirty
         hiddenDirty = false
         renderConfigurationDirty = false
@@ -238,17 +251,26 @@ final class WorkbenchRailView: NSView {
         }
     }
 
+    /// 几何或视口变化时更新一次；捕获帧和鼠标移动只遍历屏幕内的格子。
+    private func visibleGeometry() -> [SlotGeometry] {
+        if visibleSlotBounds != bounds {
+            visibleSlotRects = slotRects.filter { $0.cellRect.intersects(bounds) }
+            visibleSlotBounds = bounds
+        }
+        return visibleSlotRects
+    }
+
     /// 有新鲜帧或几何变化才提交绘制；屏幕外的卡片不进入 draw 列表。
     func redraw(using renderer: OverviewRenderer,
                 mailboxes: (WindowIdentity) -> FrameMailbox<MetalFrame>?,
                 force: Bool = false) {
-        let visible = slotRects.filter { $0.cellRect.intersects(bounds) }
+        let visible = visibleGeometry()
         let sources = visible.compactMap { entry -> (identity: WindowIdentity, mailbox: FrameMailbox<MetalFrame>)? in
             guard let identity = entry.identity, let mailbox = mailboxes(identity) else { return nil }
             return (identity, mailbox)
         }
         let changed = renderer.absorbFrames(from: sources)
-        guard changed || force else { return }
+        guard changed || force || lastDrawBounds != bounds else { return }
 
         syncLayerGeometry()
         let content = drawingContent(using: renderer)
@@ -259,6 +281,7 @@ final class WorkbenchRailView: NSView {
                       viewBounds: bounds,
                       scale: backingScaleFactor,
                       clearColor: content.clearColor)
+        lastDrawBounds = bounds
     }
 
     /// Shared by submission and geometry tests. Rounded GPU fills, not rectangular
@@ -267,7 +290,7 @@ final class WorkbenchRailView: NSView {
         -> (cards: [CardDraw], panels: [PanelDraw], clearColor: SIMD4<Float>) {
         var cards: [CardDraw] = []
         var panels: [PanelDraw] = []
-        for entry in slotRects where entry.cellRect.intersects(bounds) {
+        for entry in visibleGeometry() {
             // 由过渡承载层绘制的身份：栏里连底板带画面都不画，交给承载层画一份。
             if let identity = entry.identity, hiddenIdentities.contains(identity) { continue }
             let radius = max(0, min(chromeStyle.cornerRadius, min(entry.cellRect.width, entry.cellRect.height) / 2))
@@ -312,7 +335,9 @@ final class WorkbenchRailView: NSView {
 
     /// 命中的占用卡片：点击与拖动起点都用它。
     func hitTestCard(at point: CGPoint) -> (slot: RailSlotID, identity: WindowIdentity)? {
-        guard let entry = slotRects.first(where: { $0.cellRect.contains(point) }), let identity = entry.identity else {
+        guard bounds.contains(point),
+              let entry = visibleGeometry().first(where: { $0.cellRect.contains(point) }),
+              let identity = entry.identity else {
             return nil
         }
         return (entry.slot, identity)
@@ -320,19 +345,21 @@ final class WorkbenchRailView: NSView {
 
     /// 命中的逻辑 slot：拖动落点允许是空位（拖到空位就是移过去）。
     func hitTestSlot(at point: CGPoint) -> RailSlotID? {
-        slotRects.first { $0.cellRect.contains(point) }?.slot
+        guard bounds.contains(point) else { return nil }
+        return visibleGeometry().first { $0.cellRect.contains(point) }?.slot
     }
 
     /// 某个 slot 的视图本地中心：P0 探针用它造真实鼠标事件。返回 nil 表示此刻不在画面上。
     func cellCenter(for slot: RailSlotID) -> CGPoint? {
         guard let entry = slotGeometryBySlot[slot] else { return nil }
-        guard entry.cellRect.intersects(bounds) else { return nil }
-        return CGPoint(x: entry.cellRect.midX, y: entry.cellRect.midY)
+        let visible = entry.cellRect.intersection(bounds)
+        guard !visible.isNull, visible.width > 0, visible.height > 0 else { return nil }
+        return CGPoint(x: visible.midX, y: visible.midY)
     }
 
     /// 可见的卡片格数：宿主测试与诊断用，证明"可见 n"不是编的。
     var visibleCardCount: Int {
-        slotRects.filter { $0.identity != nil && $0.cellRect.intersects(bounds) }.count
+        visibleGeometry().filter { $0.identity != nil }.count
     }
 
     /// 某格的「已固定」标记此刻是否可见：宿主测试与诊断用，证明画出来的和展示事实一致。
@@ -346,12 +373,13 @@ final class WorkbenchRailView: NSView {
     var accessibilityCardDescriptors: [CardAccessibilityDescriptor] {
         let railName = rail == .top ? "顶栏" : "侧栏"
         var position = 0
-        return slotRects.compactMap { entry in
-            guard let identity = entry.identity, entry.cellRect.intersects(bounds) else { return nil }
+        return visibleGeometry().compactMap { entry in
+            guard let identity = entry.identity else { return nil }
             position += 1
             let card = lastCards[entry.slot]
             let record = card?.record
-            let screenRect = window?.convertToScreen(entry.cellRect) ?? entry.cellRect
+            let visibleRect = entry.cellRect.intersection(bounds)
+            let screenRect = window?.convertToScreen(convert(visibleRect, to: nil)) ?? visibleRect
             let slot = entry.slot
             let previewStatus: String
             switch record?.capture {
@@ -404,13 +432,16 @@ final class WorkbenchRailView: NSView {
     override func mouseDragged(with event: NSEvent) {
         guard let start = gesture, start.slot != nil else { return }
         let point = convert(event.locationInWindow, from: nil)
-        guard hypot(point.x - start.start.x, point.y - start.start.y) > Self.dragThreshold else { return }
+        guard didDrag || hypot(point.x - start.start.x, point.y - start.start.y) > Self.dragThreshold else { return }
         didDrag = true
         updateAutoScroll(point: point)
     }
 
     override func mouseUp(with event: NSEvent) {
-        defer { cancelMouseGesture() }
+        defer {
+            cancelMouseGesture()
+            updateHover(with: event)
+        }
         guard let start = gesture else { return }
         let point = convert(event.locationInWindow, from: nil)
         if didDrag {
@@ -427,27 +458,37 @@ final class WorkbenchRailView: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        updateHover(convert(event.locationInWindow, from: nil))
+        updateHover(with: event)
     }
 
     override func mouseEntered(with event: NSEvent) {
-        updateHover(convert(event.locationInWindow, from: nil))
+        updateHover(with: event)
     }
 
     override func mouseExited(with event: NSEvent) {
+        hoverScreenPoint = nil
         guard let previous = hoveredSlot else { return }
         hoveredSlot = nil
         toolTip = nil
         refreshChrome(for: [previous])
     }
 
+    private func updateHover(with event: NSEvent) {
+        hoverScreenPoint = window?.convertPoint(toScreen: event.locationInWindow)
+        updateHover(convert(event.locationInWindow, from: nil))
+    }
+
     private func updateHover(_ point: CGPoint) {
         let hit = hitTestCard(at: point)
         let next = hit?.slot
-        guard next != hoveredSlot else { return }
+        let title = next.flatMap { lastCards[$0]?.record }.map { "\($0.applicationName) — \($0.title)" }
+        if next == hoveredSlot {
+            if next != nil, toolTip != title { toolTip = title }
+            return
+        }
         let previous = hoveredSlot
         hoveredSlot = next
-        toolTip = next.flatMap { lastCards[$0]?.record }.map { "\($0.applicationName) — \($0.title)" }
+        toolTip = title
         refreshChrome(for: [previous, next].compactMap { $0 })
     }
 
@@ -514,14 +555,22 @@ final class WorkbenchRailView: NSView {
         let direction: CGFloat
         switch rail {
         case .top:
+            guard point.y >= bounds.minY, point.y <= bounds.maxY else {
+                stopAutoScroll()
+                return
+            }
             // 非翻转视图：右边缘 = x 大。offset 增大 = 内容左移，露出右边缘外的卡片。
-            if point.x > bounds.width - Self.autoScrollEdgeZone { direction = 1 }
-            else if point.x < Self.autoScrollEdgeZone { direction = -1 }
+            if point.x > bounds.maxX - Self.autoScrollEdgeZone { direction = 1 }
+            else if point.x < bounds.minX + Self.autoScrollEdgeZone { direction = -1 }
             else { direction = 0 }
         case .side:
+            guard point.x >= bounds.minX, point.x <= bounds.maxX else {
+                stopAutoScroll()
+                return
+            }
             // 非翻转视图：底边缘 = y 小。offset 增大 = 内容上移，露出下边缘外的卡片。
-            if point.y < Self.autoScrollEdgeZone { direction = 1 }
-            else if point.y > bounds.height - Self.autoScrollEdgeZone { direction = -1 }
+            if point.y < bounds.minY + Self.autoScrollEdgeZone { direction = 1 }
+            else if point.y > bounds.maxY - Self.autoScrollEdgeZone { direction = -1 }
             else { direction = 0 }
         }
         autoScrollDirection = direction

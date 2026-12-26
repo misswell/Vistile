@@ -215,6 +215,7 @@ final class CaptureCoordinator {
     private var lastConfigurationChange: [WindowIdentity: TimeInterval] = [:]
     private var desiredTargets: [WindowIdentity: CaptureTarget] = [:]
     private var currentTier: CaptureTier = .balanced
+    private var currentActivity = TransitionActivity()
     /// 本轮代次：stopAll 立刻推进，旧 run 的一切回调从此不被消费（方案 §7.3）。
     private var round = CaptureRoundToken(0)
     private let sampleQueue: DispatchQueue
@@ -225,9 +226,9 @@ final class CaptureCoordinator {
     /// 每个 identity 至多一条，天然 latest-wins；过渡期间留在表里，取消或过渡结束立刻兑现。
     private var pendingReconfigurations: [WindowIdentity: StreamConfig] = [:]
     private var reconfigurationCycleScheduled = false
-    /// 一个"显示周期"的投递方式。生产用下一个主队列周期；宿主测试注入手动 gate，
-    /// 用显式周期数证明"滚动 50 个 delta 只重配 1 次"，不靠真实 sleep 碰时序（方案 §18 A35）。
-    var displayCycleScheduler: ((@escaping () -> Void) -> Void)?
+    /// 宿主测试可控制时间和投递，生产环境在节流期限后回到主队列。
+    var reconfigurationClock: () -> TimeInterval = { CACurrentMediaTime() }
+    var displayCycleScheduler: ((TimeInterval, @escaping () -> Void) -> Void)?
 
     var thermalState: ThermalState {
         switch ProcessInfo.processInfo.thermalState {
@@ -293,6 +294,7 @@ final class CaptureCoordinator {
     var polledCount: Int { pollTimers.count }
     var activePollCount: Int { activePolls.count }
     var queuedPollCount: Int { pendingPolls.count }
+    var trackedRunIdentityCount: Int { latestRun.count }
     /// 合并中的尺寸重配数量（方案 §13.2）：连续滚动几十个 delta 也只应留下每身份一条。
     var pendingReconfigurationCount: Int { pendingReconfigurations.count }
     /// 逻辑已失效：不再有待启动、没有存活的一轮。
@@ -349,6 +351,7 @@ final class CaptureCoordinator {
     /// 启动、停止、释放、取消一律立即执行——否则动画期间资源根本放不掉。
     func sync(targets: [CaptureTarget], tier: CaptureTier, activity: TransitionActivity) {
         currentTier = tier
+        currentActivity = activity
         desiredTargets = Dictionary(targets.map { ($0.identity, $0) }, uniquingKeysWith: { first, _ in first })
         let roundToken = round
 
@@ -413,7 +416,7 @@ final class CaptureCoordinator {
         }
         // 抑制的只有"可延后的重配"；取消已请求时立刻当作不抑制，释放不被动画拖住。
         // 判据仍走核心层那条统一规则（动画中 + 250ms 节流），宿主不另立一套。
-        let elapsed = CACurrentMediaTime() - (lastConfigurationChange[target.identity] ?? 0)
+        let elapsed = reconfigurationClock() - (lastConfigurationChange[target.identity] ?? 0)
         guard entry.run.config.needsReconfiguration(to: candidate,
                                                     elapsedSinceLastChange: elapsed,
                                                     isAnimating: activity.blocksGeometryReconfiguration) else {
@@ -425,7 +428,7 @@ final class CaptureCoordinator {
     }
 
     private func applyReconfiguration(identity: WindowIdentity, candidate: StreamConfig, in entry: Entry) {
-        lastConfigurationChange[identity] = CACurrentMediaTime()
+        lastConfigurationChange[identity] = reconfigurationClock()
         let run = entry.run
         Task { [weak self] in
             let ok = await run.update(configuration: candidate)
@@ -436,30 +439,38 @@ final class CaptureCoordinator {
 
     /// 把本轮合并出的重配意图投递到下一个显示周期；已排过的周期不重复排。
     private func scheduleReconfigurationFlush(round roundToken: CaptureRoundToken) {
-        guard !pendingReconfigurations.isEmpty, !reconfigurationCycleScheduled else { return }
+        guard !currentActivity.blocksGeometryReconfiguration,
+              !pendingReconfigurations.isEmpty, !reconfigurationCycleScheduled else { return }
         reconfigurationCycleScheduled = true
-        let body: () -> Void = { [weak self] in
+        let body: @Sendable () -> Void = { [weak self] in
             MainActor.assumeIsolated { self?.flushPendingReconfigurations(round: roundToken) }
         }
-        if let displayCycleScheduler { displayCycleScheduler(body) } else { DispatchQueue.main.async(execute: body) }
+        let nextEligible = pendingReconfigurations.keys
+            .map { (lastConfigurationChange[$0] ?? 0) + 0.25 }.min() ?? 0
+        let delay = max(0, nextEligible - reconfigurationClock())
+        if let displayCycleScheduler {
+            displayCycleScheduler(delay, body)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: body)
+        }
     }
 
     /// 兑现合并后的重配：一个显示周期一次，每个身份只写最后一次意图（方案 §13.2）。
     /// 取消/停止路径会直接调它，因此"延后"永远不会变成"不释放"。
     func flushPendingReconfigurations(round roundToken: CaptureRoundToken? = nil) {
-        reconfigurationCycleScheduled = false
         if let roundToken, roundToken != round {
-            // 这一轮已经作废（stopAll/退出）：意图连同旧配置请求一起丢弃。
-            pendingReconfigurations.removeAll()
+            // 旧回调不能清除新一轮的意图或调度标记。
             return
         }
+        reconfigurationCycleScheduled = false
+        guard !currentActivity.blocksGeometryReconfiguration else { return }
         guard !pendingReconfigurations.isEmpty else { return }
         let batch = pendingReconfigurations
         pendingReconfigurations.removeAll()
         for (identity, candidate) in batch.sorted(by: { $0.key.journalKey < $1.key.journalKey }) {
             guard let entry = runs[identity], desiredTargets[identity] != nil else { continue }
             guard candidate != entry.run.config else { continue }
-            let elapsed = CACurrentMediaTime() - (lastConfigurationChange[identity] ?? 0)
+            let elapsed = reconfigurationClock() - (lastConfigurationChange[identity] ?? 0)
             guard elapsed >= 0.25 else {
                 // 节流未过：留到下一个周期，不丢掉这份最新意图。
                 pendingReconfigurations[identity] = candidate
@@ -501,7 +512,11 @@ final class CaptureCoordinator {
     /// 循环排空队列：跳过已失效、已启动、被移除的条目，直到达到并发上限或队列为空（方案 §7.3）。
     private func drainPendingStarts() {
         while inFlightStarts.count < maxConcurrentStarts, !pendingStarts.isEmpty {
-            let next = pendingStarts.removeFirst()
+            // 同一窗口的旧流彻底停完前不能再开新流；其他窗口仍可使用空闲额度。
+            guard let index = pendingStarts.firstIndex(where: { pending in
+                !reaping.values.contains { $0.identity == pending.identity }
+            }) else { return }
+            let next = pendingStarts.remove(at: index)
             guard next.round == round else { continue }
             guard runs[next.identity] == nil, inFlightStarts.insert(next.runID).inserted else { continue }
             guard let target = desiredTargets[next.identity], target.isCapturable, !target.isMinimized else {
@@ -528,7 +543,7 @@ final class CaptureCoordinator {
         runs[target.identity] = entry
         // 新的一轮登记后，旧回调立刻失去对外发事实的资格（方案 §7.2 第五条）。
         latestRun[target.identity] = pending.runID
-        lastConfigurationChange[target.identity] = CACurrentMediaTime()
+        lastConfigurationChange[target.identity] = reconfigurationClock()
         wireCallbacks(of: run, entry: entry)
         onFact?(.started(target.identity, pending.runID))
         entry.startTask = Task { [weak self] in
@@ -547,28 +562,32 @@ final class CaptureCoordinator {
     private func wireCallbacks(of run: CaptureRunning, entry: Entry) {
         let identity = entry.identity
         let roundToken = entry.round
+        let expectedRunID = entry.runID
         run.onFirstFrame = { [weak self] runID, date in
-            guard runID == entry.runID else { return }
+            guard runID == expectedRunID else { return }
             DispatchQueue.main.async {
-                guard let self, self.round == roundToken else { return }
+                guard let self, self.round == roundToken,
+                      self.runs[identity]?.runID == runID else { return }
                 self.deliver(identity: identity, runID: runID) { self.onFact?(.firstFrame(identity, date)) }
             }
         }
         run.onFailure = { [weak self] runID, message in
-            guard runID == entry.runID else { return }
+            guard runID == expectedRunID else { return }
             DispatchQueue.main.async {
                 guard let self, self.round == roundToken else { return }
                 self.deliver(identity: identity, runID: runID) {
                     self.terminate(identity: identity)
+                    self.latestRun.removeValue(forKey: identity)
                     self.onFact?(.failed(identity, message))
                     self.drainPendingStarts()
                 }
             }
         }
         run.onFramePublished = { [weak self] runID, _ in
-            guard runID == entry.runID else { return }
+            guard runID == expectedRunID else { return }
             DispatchQueue.main.async {
-                guard let self, self.round == roundToken else { return }
+                guard let self, self.round == roundToken,
+                      self.runs[identity]?.runID == runID else { return }
                 self.onFrame?(identity)
             }
         }
@@ -583,7 +602,10 @@ final class CaptureCoordinator {
 
     /// 启动失败或提前结束：从管理表移除但保留收敛权。
     private func retire(_ entry: Entry) {
-        if runs[entry.identity]?.runID == entry.runID { runs.removeValue(forKey: entry.identity) }
+        guard runs[entry.identity]?.runID == entry.runID else { return }
+        runs.removeValue(forKey: entry.identity)
+        mailboxes[entry.identity]?.beginRun()
+        pendingReconfigurations.removeValue(forKey: entry.identity)
         appliedAction.removeValue(forKey: entry.identity)
         lastConfigurationChange.removeValue(forKey: entry.identity)
         drainPendingStarts()
@@ -592,6 +614,9 @@ final class CaptureCoordinator {
     /// 从集合移除之前先标为 stopping，并把这一轮放进收敛表（方案 §7.2 第四条）。
     private func terminate(identity: WindowIdentity) {
         guard let entry = runs.removeValue(forKey: identity) else { return }
+        if latestRun[identity] == entry.runID { latestRun.removeValue(forKey: identity) }
+        // 立即冻结最后一帧，不等异步停止完成才使旧帧失效。
+        mailboxes[identity]?.beginRun()
         // 流都没了就没有"延后的重配"可言：意图必须一起丢掉，否则新流会被旧意图改写。
         pendingReconfigurations.removeValue(forKey: identity)
         reaping[entry.runID] = entry
@@ -619,10 +644,9 @@ final class CaptureCoordinator {
         pendingReconfigurations.removeAll()
         reconfigurationCycleScheduled = false
         for identity in Array(runs.keys) {
-            // Freeze the last frame before asynchronous stream shutdown.
-            if !releasingMailboxes { mailboxes[identity]?.beginRun() }
             terminate(identity: identity)
         }
+        latestRun.removeAll()
         let pollingIdentities = Set(pollTimers.keys)
             .union(pendingPolls.keys)
             .union(activePollByIdentity.keys)

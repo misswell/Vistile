@@ -46,6 +46,8 @@ final class AppCoordinator {
     private(set) var workbenchPresentation: WorkbenchPresentation?
     private(set) var layouts: [UInt32: GridLayout] = [:]
     private(set) var cardRects: [WindowIdentity: CGRect] = [:]
+    private var overviewDisplayIDs: [WindowIdentity: UInt32] = [:]
+    private var overviewDisplays: [DisplayInfo] = []
     /// 总览里每张卡片画面实际占的矩形：进入动画的起点必须就是它画的那一格（方案 §10.1）。
     private var imageRects: [WindowIdentity: CGRect] = [:]
     var onStatus: ((String) -> Void)?
@@ -647,6 +649,11 @@ final class AppCoordinator {
             selectionReviewTask = nil
             focusFollowTask?.cancel()
             focusFollowRevision &+= 1
+        case .searchChanged, .organizeRequested, .cardDragged, .railCardDragged:
+            // 复核耗时可达两秒。用户已在筛选或重排时，不再执行旧点击。
+            // A delayed click must not win over a newer filter or rearrangement.
+            selectionReviewTask?.cancel()
+            selectionReviewTask = nil
         default:
             break
         }
@@ -705,9 +712,10 @@ final class AppCoordinator {
               state.workbench.modeTransition == .idle,
               !state.workbench.mainSwitch.isBusy,
               case .overview = state.phase else { return false }
-        // 宽限期内再来一次焦点丢失（例如用户连续切应用）：仍按第一次的决定收口，
-        // 不能在这里抢先退出，否则新窗口还在路上就先把总览关了。
-        guard pendingOverviewFocusLoss == nil else { return true }
+        // 同一应用的重复通知共用宽限期，切到别的应用则以最新选择为准。
+        // Coalesce notifications from one app, but honor a subsequent switch to another.
+        if pendingOverviewFocusLoss?.bundleID == bundleID { return true }
+        pendingOverviewFocusLoss = nil
         return handleOverviewDeparture(bundleID: bundleID, event: event)
     }
 
@@ -929,7 +937,7 @@ final class AppCoordinator {
     /// 总览里的外部激活：只有"打开总览后新出现的窗口"才留下总览，
     /// 切到布局里已有的应用仍是正常离开（否则用别的方式切走就再也关不掉总览）。
     private func handleOverviewDeparture(bundleID: String, event: SessionEvent) -> Bool {
-        if let identity = newlyAppearedOverviewWindow() {
+        if let identity = newlyAppearedOverviewWindow(for: bundleID) {
             keepOverviewAfterNewWindow(identity)
             return true
         }
@@ -945,7 +953,7 @@ final class AppCoordinator {
             try? await Task.sleep(nanoseconds: 600_000_000)
             guard let self, self.isCurrentVisibleSession(sessionID, epoch: epoch),
                   self.pendingOverviewFocusLoss?.id == requestID else { return }
-            if let identity = self.newlyAppearedOverviewWindow() {
+            if let identity = self.newlyAppearedOverviewWindow(for: bundleID) {
                 self.pendingOverviewFocusLoss = nil
                 self.keepOverviewAfterNewWindow(identity)
                 return
@@ -956,7 +964,7 @@ final class AppCoordinator {
                   self.pendingOverviewFocusLoss?.id == requestID else { return }
             self.pendingOverviewFocusLoss = nil
             guard case .overview = self.state.phase else { return }
-            if let identity = self.newlyAppearedOverviewWindow() {
+            if let identity = self.newlyAppearedOverviewWindow(for: bundleID) {
                 self.keepOverviewAfterNewWindow(identity)
             } else {
                 // 宽限结束仍没有新窗口：直接入队，不能再被分流接住（否则每次宽限都从头开始）。
@@ -967,11 +975,12 @@ final class AppCoordinator {
     }
 
     /// 基线之外、最近 3 秒内第一次出现的窗口 = 用户刚打开的新应用。
-    private func newlyAppearedOverviewWindow() -> WindowIdentity? {
+    private func newlyAppearedOverviewWindow(for bundleID: String) -> WindowIdentity? {
         let cutoff = recentlyAppearedCutoff
-        return state.records.keys.first { identity in
-            !overviewBaselineIdentities.contains(identity) && (recordFirstSeenAt[identity] ?? 0) > cutoff
-        }
+        return state.records.values.first { record in
+            record.bundleID == bundleID && !overviewBaselineIdentities.contains(record.identity)
+                && (recordFirstSeenAt[record.identity] ?? 0) > cutoff
+        }?.identity
     }
 
     private func bundleHadBaselineWindows(_ bundleID: String) -> Bool {
@@ -982,6 +991,12 @@ final class AppCoordinator {
 
     /// 新窗口已由目录合并落进空格：把总览重新激活并置前，让新卡片真的呈现在用户眼前。
     private func keepOverviewAfterNewWindow(_ identity: WindowIdentity) {
+        // 新窗口只解释本次激活，不能用同一批窗口反复把用户拉回总览。
+        // Consume this launch once, including any sibling windows opened together.
+        let bundleID = state.records[identity]?.bundleID
+        for record in state.records.values where record.bundleID == bundleID {
+            overviewBaselineIdentities.insert(record.identity)
+        }
         log("session", "总览里出现新窗口 \(identity.journalKey)：纳入布局并保持总览，不退出会话")
         activateApplication()
         for controller in controllers.values { controller.raisePanel() }
@@ -1031,7 +1046,7 @@ final class AppCoordinator {
         }
         if let identity = entryIdentity {
             let preferred = state.workbench.preferredDisplayID.flatMap { id in state.displays.first { $0.id == id } }
-            if let displayID = preferred?.id ?? state.records[identity]?.displayID {
+            if let displayID = preferred?.id ?? state.gridCell(for: identity)?.displayID ?? state.records[identity]?.displayID {
                 let sizes = settings.workbenchRailSizes(for: Self.displaySettingsKey(displayID))
                 state.workbench.topHeightPreference = sizes.topHeight
                 state.workbench.sideWidthPreference = sizes.sideWidth
@@ -1062,9 +1077,19 @@ final class AppCoordinator {
             focusFollowRevision &+= 1
             railSizeBeforeDrag = nil
         }
-        let now = CACurrentMediaTime()
-        for identity in state.records.keys where recordFirstSeenAt[identity] == nil {
-            recordFirstSeenAt[identity] = now
+        // 只有目录会加入新身份，不在每条捕获和鼠标事件里遍历所有窗口。
+        // Only catalog updates add identities. Keep per-window timing off the input and frame paths.
+        if !state.phase.isVisible {
+            recordFirstSeenAt.removeAll()
+        } else if case .catalogUpdated = event {
+            let now = CACurrentMediaTime()
+            recordFirstSeenAt = recordFirstSeenAt.filter { state.records[$0.key] != nil }
+            for identity in state.records.keys where recordFirstSeenAt[identity] == nil {
+                recordFirstSeenAt[identity] = now
+            }
+        } else if case let .windowClosed(identity) = event {
+            recordFirstSeenAt.removeValue(forKey: identity)
+            overviewBaselineIdentities.remove(identity)
         }
         // 总览基线：进入总览那一刻已有的窗口。之后基线之外、最近才出现的身份才算新打开的应用。
         // 离开总览就作废，下次进入重新取；宽限中的焦点丢失也一并取消。
@@ -1077,8 +1102,8 @@ final class AppCoordinator {
             pendingOverviewFocusLoss = nil
         }
         // 目录先于宽限期到达：不用等满，立即把总览要回来并展示新卡片。
-        if pendingOverviewFocusLoss != nil, case .overview = state.phase,
-           let identity = newlyAppearedOverviewWindow() {
+        if let pending = pendingOverviewFocusLoss, case .overview = state.phase,
+           let identity = newlyAppearedOverviewWindow(for: pending.bundleID) {
             pendingOverviewFocusLoss = nil
             keepOverviewAfterNewWindow(identity)
         }
@@ -1660,10 +1685,9 @@ final class AppCoordinator {
         mark("布局")
         // 被拔掉的屏不再保留承载层：过渡画面只属于还在的屏幕（方案 §9.1）。
         modes.retireDisplays(keeping: Set(catalog.mapper.displays.map(\.id)))
-        guard state.phase.isVisible else {
-            for controller in controllers.values where controller.isOrderedButHidden { controller.hide() }
-            return
-        }
+        // 隐藏后的延迟下屏由面板负责。目录返回前不能重开旧面板或启动旧窗口的捕获。
+        // Let the panel finish its deferred dismissal. Wait for this session's catalog before presenting.
+        guard state.phase.isVisible, state.phase != .preparing else { return }
         mark("退屏")
 
         // 统一的过渡活动（方案 §13.2）：三路事实合并后交给捕获层。
@@ -1694,19 +1718,19 @@ final class AppCoordinator {
         }
         mark("观察者")
 
-        let total = state.records.count
-        // 每轮同步只分组一次；不要为每块屏都扫描完整窗口表并重复执行搜索匹配。
-        var recordsByDisplay: [UInt32: [WindowIdentity: WindowRecord]] = [:]
-        var shownByDisplay: [UInt32: Int] = [:]
-        recordsByDisplay.reserveCapacity(controllers.count)
-        shownByDisplay.reserveCapacity(controllers.count)
-        for record in state.records.values {
-            recordsByDisplay[record.displayID, default: [:]][record.identity] = record
-            if matchesSearch(record) { shownByDisplay[record.displayID, default: 0] += 1 }
-        }
-        for (displayID, controller) in controllers {
-            guard let layout = layouts[displayID] else { continue }
-            let records = recordsByDisplay[displayID] ?? [:]
+        // 按冻结格子分配卡片。真实窗口可能已移屏，也可能借用了另一屏的空位。
+        // A card belongs to its frozen grid, even if the window has moved or borrowed another display's slot.
+        for (displayID, controller) in controllers where controller.isVisible {
+            let layout = layouts[displayID] ?? GridLayoutEngine.layout(sourceSizes: [],
+                                                                      availableRect: controller.frameInCG,
+                                                                      style: state.style)
+            var records: [WindowIdentity: WindowRecord] = [:]
+            records.reserveCapacity(layout.cards.count)
+            for card in layout.cards {
+                guard let identity = state.slots.identity(at: card.slot),
+                      let record = state.records[identity] else { continue }
+                records[identity] = record
+            }
             controller.updateLayout(layout,
                                     records: records,
                                     renderer: renderer,
@@ -1714,8 +1738,8 @@ final class AppCoordinator {
                                     style: state.style,
                                     showsTitles: settings.showsTitles,
                                     searchQuery: state.searchQuery)
-            controller.setToolbar(total: total,
-                                  shown: shownByDisplay[displayID] ?? 0,
+            controller.setToolbar(total: state.records.count,
+                                  shown: controller.contentView.visibleCardCount,
                                   query: state.searchQuery,
                                   hint: pendingHint)
             mark("面板内容")
@@ -1729,6 +1753,9 @@ final class AppCoordinator {
             && directWorkbenchTarget == nil
             && !state.workbench.modeTransition.isTransitioning
             && pendingReveal == nil
+        if shouldShow, overviewDisplays != catalog.mapper.displays {
+            ensureControllers()
+        }
         for controller in controllers.values {
             if shouldShow {
                 if !controller.isVisible {
@@ -1746,6 +1773,10 @@ final class AppCoordinator {
                     controller.hide()
                 }
             }
+        }
+        if shouldShow, state.keyboardFocus == .overview,
+           !controllers.values.contains(where: \.keyboardAccepted) {
+            applyKeyboardFocus(.overview)
         }
     }
 
@@ -1894,9 +1925,10 @@ final class AppCoordinator {
 
     /// 每屏一份渲染布局：格子矩形来自冻结网格，只有 imageRect 随源尺寸变化（方案 §8.1）。
     private func rebuildLayouts() {
-        layouts.removeAll()
-        cardRects.removeAll()
-        imageRects.removeAll()
+        layouts.removeAll(keepingCapacity: true)
+        cardRects.removeAll(keepingCapacity: true)
+        imageRects.removeAll(keepingCapacity: true)
+        overviewDisplayIDs.removeAll(keepingCapacity: true)
         for (displayID, grid) in state.grids {
             var sizes: [WindowIdentity: CGSize] = [:]
             for identity in grid.occupiedIdentities {
@@ -1908,6 +1940,7 @@ final class AppCoordinator {
                 guard let identity = state.slots.identity(at: card.slot) else { continue }
                 cardRects[identity] = card.cellRect
                 imageRects[identity] = card.imageRect
+                overviewDisplayIDs[identity] = displayID
             }
             if !grid.isReadable, !hasWarnedTinyThumbnails, state.phase.isVisible {
                 hasWarnedTinyThumbnails = true
@@ -1942,7 +1975,7 @@ final class AppCoordinator {
             // 中文：工作台只复用静态帧。切换、滚动和预取均不能重新启动实时流。
             // English: Workbench cards stay static even during swaps, scrolling and prefetch.
             for card in presentation.cards {
-                if card.isVisible && card.identity != presentation.mainIdentity {
+                if card.isVisible && card.identity != presentation.mainIdentity && matchesSearch(card.record) {
                     plan.snapshots.insert(card.identity)
                 } else {
                     plan.excluded.insert(card.identity)
@@ -1951,10 +1984,12 @@ final class AppCoordinator {
             if let main = presentation.mainIdentity { plan.excluded.insert(main) }
         } else {
             plan.transition = transitionParticipants
-            for layout in layouts.values {
-                for card in layout.cards {
-                    guard let identity = state.slots.identity(at: card.slot) else { continue }
+            for identity in cardRects.keys {
+                guard let record = state.records[identity] else { continue }
+                if matchesSearch(record) {
                     plan.visible.insert(identity)
+                } else if !plan.transition.contains(identity) {
+                    plan.excluded.insert(identity)
                 }
             }
         }
@@ -1997,11 +2032,11 @@ final class AppCoordinator {
         }
         guard state.mode != .workbench, !state.workbench.modeTransition.isTransitioning else { return [] }
         return state.records.values.compactMap { record in
-            guard let display = catalog.mapper.display(id: record.displayID) else { return nil }
+            let displayID = overviewDisplayIDs[record.identity] ?? record.displayID
+            guard let display = catalog.mapper.display(id: displayID) else { return nil }
             // 没有格子位置的卡片（overflow/刚新增）也要有目标条目：它按离屏处理只保最后一帧，
             // 不能因为布局里暂时没有它就从目标集里消失（那会让滚回来的瞬间是黑帧）。
-            let card = record.slot.flatMap { layouts[display.id]?.card(at: $0) }
-            let cellWidth = card?.cellRect.width ?? display.frame.width / 6
+            let cellWidth = cardRects[record.identity]?.width ?? display.frame.width / 6
             return CaptureTarget(record: record,
                                  cellWidth: max(80, cellWidth),
                                  backingScale: display.backingScale,
@@ -2193,7 +2228,7 @@ final class AppCoordinator {
         showOverview(preferredDisplay: reveal.preferredDisplay)
         if reveal.keyboard { applyKeyboardFocus(.overview) }
         modes.startHandoff(reveal.token)
-        needsSync = true
+        requestSync()
     }
 
     /// 需要一次收敛但可能不在事件管线内（承载层回调）：不在管线里就立刻同步。
@@ -2232,23 +2267,21 @@ final class AppCoordinator {
             // 用户收起：总览当帧从视野消失，orderOut 的 460–496ms 下屏成本延后消化。
             controller.hideForUserDismissal()
         }
-        // 会话隐藏时工作台同样不存在：两栏面板不留透明命中层（方案 §9.1）。
-        hideWorkbenchPanels()
         hintTimer?.invalidate()
         hintTimer = nil
         pendingHint = nil
         // 下一次打开的面板是同一批对象，但层级要重新下发一次：隐藏期间目标可能已换。
         appliedOrdering = nil
         observerHub.stopAll()
-        // 关闭后不留纹理与流，空闲 CPU 才能回基线（方案 §14）。
-        capture.stopAll(releasingMailboxes: true)
-        renderer.releaseAll()
+        // 同批的 hideWorkbench 和 stopAllCapture 分别负责两栏及捕获资源。
+        // The accompanying hideWorkbench and stopAllCapture effects own those resources.
         focus.pruneIdleChannels()
         settings.apply(state.slots)
     }
 
     private func ensureControllers() {
         let displays = catalog.mapper.displays
+        overviewDisplays = displays
         let ids = Set(displays.map(\.id))
         var membershipChanged = false
         for (displayID, controller) in controllers where !ids.contains(displayID) {
@@ -2266,6 +2299,20 @@ final class AppCoordinator {
             }
             let controller = OverviewWindowController(display: display, mapper: catalog.mapper, metal: metal)
             controller.onAction = { [weak self] action in self?.handle(action) }
+            controller.contentView.synchronizePendingSearch = { [weak self] in
+                guard let self, self.state.phase == .overview, self.pendingVisualSync else { return }
+                self.synchronizePendingVisuals()
+            }
+            controller.contentView.resolveUniqueSearchResult = { [weak self] query in
+                guard let self, self.state.searchQuery == query, self.state.phase == .overview else { return nil }
+                var result: WindowIdentity?
+                for identity in self.cardRects.keys {
+                    guard let record = self.state.records[identity], self.matchesSearch(record) else { continue }
+                    guard result == nil else { return nil }
+                    result = identity
+                }
+                return result
+            }
 
             controller.onFirstClick = { [weak self] in
                 // 只统计"第一下就落在总览上"的事实，不在这里改状态。
@@ -2402,6 +2449,7 @@ final class AppCoordinator {
         VistileLog.session.log(level: .debug, "[首帧] 输入到达 视图=总览")
         switch action {
         case let .cardClicked(identity):
+            guard let record = state.records[identity], matchesSearch(record) else { return }
             selectionReviewTask?.cancel()
             selectionReviewTask = nil
             cardClickCount += 1
@@ -2415,7 +2463,7 @@ final class AppCoordinator {
             }
             // 身份瞬时未唯一（窗口刚被移动、两侧 frame 还没对齐）：复核目录并重试，
             // 不拿一次坏采样下"定位不到"的结论（方案 §6.1）。唯一时零额外延迟。
-            if let record = state.records[identity], !record.confidence.allowsAXWrite {
+            if !record.confidence.allowsAXWrite {
                 let sessionID = state.sessionID
                 let epoch = state.sessionEpoch
                 selectionReviewTask = Task { @MainActor [weak self] in
@@ -2444,7 +2492,8 @@ final class AppCoordinator {
         case let .cardDragged(from, to):
             dispatch(.cardDragged(from: from, to: to))
         case .keyboardSelected:
-            needsSync = true
+            selectionReviewTask?.cancel()
+            selectionReviewTask = nil
         case .organize:
             dispatch(.organizeRequested)
         case .exit:
@@ -2465,6 +2514,7 @@ final class AppCoordinator {
         }
         switch action {
         case let .railCardClicked(slot, identity):
+            guard let record = state.records[identity], matchesSearch(record) else { return }
             selectionReviewTask?.cancel()
             selectionReviewTask = nil
             // 点击进诊断日志：实机验收要能还原"点是否到达宿主、当时状态机什么态度"（方案 §14）。
@@ -2474,7 +2524,7 @@ final class AppCoordinator {
             VistileLog.session.log(level: .debug,
                                    "[点击] 轨道卡片 \(railLabel, privacy: .public)#\(slot.ordinal) \(identity.journalKey, privacy: .public) 主区=\(mainLabel, privacy: .public) 交换=\(switchLabel, privacy: .public)")
             // 与总览点击同一条原则：身份瞬时未唯一时复核重试，不把一次坏采样当"不能交换"。
-            if state.records[identity]?.confidence.allowsAXWrite != true {
+            if !record.confidence.allowsAXWrite {
                 let sessionID = state.sessionID
                 let epoch = state.sessionEpoch
                 selectionReviewTask = Task { @MainActor [weak self] in
